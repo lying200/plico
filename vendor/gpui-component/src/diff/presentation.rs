@@ -307,7 +307,7 @@ fn push_run(runs: &mut Vec<Range<u32>>, range: Range<usize>, text: &str, unit: D
 
 /// File paths may come from another platform. Only the final component
 /// determines the language; dots in a directory are not extensions.
-pub(crate) fn detected_language(path: &str) -> SharedString {
+pub fn detected_language(path: &str) -> SharedString {
     let name = path.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
     let language = match name.as_str() {
         "makefile" | "gnumakefile" => "make",
@@ -324,7 +324,7 @@ pub(crate) fn detected_language(path: &str) -> SharedString {
                 extension @ ("astro" | "sh" | "bash" | "c" | "cmake" | "cs" | "cpp" | "css"
                 | "scss" | "diff" | "ejs" | "ex" | "erb" | "go" | "graphql" | "html"
                 | "java" | "js" | "json" | "jsonc" | "kt" | "kts" | "lua" | "md"
-                | "mdx" | "php" | "php3" | "php4" | "php5" | "phtml" | "proto" | "py"
+                | "markdown" | "mdx" | "php" | "php3" | "php4" | "php5" | "phtml" | "proto" | "py"
                 | "pyi" | "rb" | "rs" | "scala" | "sql" | "svelte" | "swift" | "toml"
                 | "tsx" | "ts" | "yaml" | "yml" | "zig"),
             ) => extension,

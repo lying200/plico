@@ -246,6 +246,15 @@ pub(crate) fn themed_asset(asset: &'static str, cx: &App) -> &'static str {
         "jb/file-shell_dark_4x.svg" => "jb/light/file-shell_4x.svg",
         "jb/file-python_dark_4x.svg" => "jb/light/file-python_4x.svg",
         "jb/file-rust_dark_4x.svg" => "jb/light/file-rust_4x.svg",
+        "jb/file-kotlin_dark_4x.svg" => "jb/light/file-kotlin_4x.svg",
+        "jb/file-Csharp_dark_4x.svg" => "jb/light/file-Csharp_4x.svg",
+        "jb/file-sql_dark_4x.svg" => "jb/light/file-sql_4x.svg",
+        "jb/file-ruby_dark_4x.svg" => "jb/light/file-ruby_4x.svg",
+        "jb/file-php_dark_4x.svg" => "jb/light/file-php_4x.svg",
+        "jb/file-swiftLang_dark_4x.svg" => "jb/light/file-swiftLang_4x.svg",
+        "jb/file-scala_dark_4x.svg" => "jb/light/file-scala_4x.svg",
+        "jb/file-go_dark_4x.svg" => "jb/light/file-go_4x.svg",
+        "jb/file-html_dark_4x.svg" => "jb/light/file-html_4x.svg",
         "jb/folder_dark.svg" | "jb/folder_dark_4x.svg" => "jb/light/folder_4x.svg",
         _ => asset,
     }
@@ -269,13 +278,61 @@ pub(crate) fn file_icon(path: &std::path::Path, cx: &App) -> &'static str {
         "yaml" | "yml" => "jb/file-yaml_dark_4x.svg",
         "toml" | "ini" | "properties" | "cfg" | "conf" => "jb/file-config_dark_4x.svg",
         "java" => "jb/file-java_dark_4x.svg",
+        "kt" | "kts" => "jb/file-kotlin_dark_4x.svg",
+        "cs" => "jb/file-Csharp_dark_4x.svg",
+        "sql" => "jb/file-sql_dark_4x.svg",
+        "rb" => "jb/file-ruby_dark_4x.svg",
+        "php" | "php3" | "php4" | "php5" | "phtml" => "jb/file-php_dark_4x.svg",
+        "swift" => "jb/file-swiftLang_dark_4x.svg",
+        "scala" => "jb/file-scala_dark_4x.svg",
+        "go" => "jb/file-go_dark_4x.svg",
+        "html" | "htm" => "jb/file-html_dark_4x.svg",
+        "css" => "jb/file-css_4x.svg",
+        "lua" => "jb/file-text_dark_4x.svg",
         "js" | "jsx" | "mjs" | "cjs" => "jb/file-javaScript_dark_4x.svg",
-        "ts" | "tsx" => "jb/file-typeScript_dark_4x.svg",
+        "ts" | "tsx" | "mts" | "cts" => "jb/file-typeScript_dark_4x.svg",
         "xml" | "svg" => "jb/file-xml_dark_4x.svg",
         _ => "jb/file-anyType_dark_4x.svg",
     };
     themed_asset(asset, cx)
 }
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod file_icon_tests {
+    extern crate gpui_kit as gpui;
+    use super::file_icon;
+    use crate::assets::Assets;
+    use gpui::{
+        AssetSource,
+        component::{Theme, ThemeMode},
+    };
+
+    #[gpui::test]
+    fn file_icons_resolve_in_both_themes(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui::component::init);
+        cx.update(|cx| {
+            for (mode, kotlin) in [
+                (ThemeMode::Dark, "jb/file-kotlin_dark_4x.svg"),
+                (ThemeMode::Light, "jb/light/file-kotlin_4x.svg"),
+            ] {
+                Theme::change(mode, None, cx);
+                for path in ["Greeter.KT", "script.kts", "build.gradle.kts"] {
+                    assert_eq!(file_icon(path.as_ref(), cx), kotlin);
+                }
+                let fallback = file_icon("unknown.ext".as_ref(), cx);
+                for path in [
+                    "a.kt", "a.cs", "a.sql", "a.rb", "a.php", "a.lua", "a.swift", "a.scala",
+                    "a.tsx", "a.go", "a.html", "a.css",
+                ] {
+                    let icon = file_icon(path.as_ref(), cx);
+                    assert_ne!(icon, fallback, "{path}");
+                    assert!(Assets.load(icon).unwrap().is_some(), "{icon}");
+                }
+            }
+        });
+    }
+}
+
 // Copyright 2000-2023 JetBrains s.r.o. and contributors.
 // Geometry and layering adapted from Rebased LabelIcon / TagPainter (Apache-2.0).
 pub(crate) fn ref_color(kind: git::RefKind, cx: &App) -> u32 {

@@ -17,7 +17,7 @@ pub use unified_edit::UnifiedEditProjection;
 pub use conflict::{DiffConflict, DiffConflictResolution};
 pub use document::{DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide};
 pub use parser::DiffParseError;
-pub use presentation::DiffInlineUnit;
+pub use presentation::{DiffInlineUnit, detected_language};
 
 /// Editor-scheme colors, supplied explicitly to background decoration work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

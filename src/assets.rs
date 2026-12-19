@@ -4,6 +4,59 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let data: Option<&'static [u8]> = match path {
+            "jb/light/file-kotlin_4x.svg" => {
+                Some(include_bytes!("../assets/icons/light/file-kotlin_4x.svg"))
+            }
+            "jb/light/file-Csharp_4x.svg" => {
+                Some(include_bytes!("../assets/icons/light/file-Csharp_4x.svg"))
+            }
+            "jb/light/file-sql_4x.svg" => {
+                Some(include_bytes!("../assets/icons/light/file-sql_4x.svg"))
+            }
+            "jb/light/file-ruby_4x.svg" => {
+                Some(include_bytes!("../assets/icons/light/file-ruby_4x.svg"))
+            }
+            "jb/light/file-php_4x.svg" => {
+                Some(include_bytes!("../assets/icons/light/file-php_4x.svg"))
+            }
+            "jb/light/file-swiftLang_4x.svg" => Some(include_bytes!(
+                "../assets/icons/light/file-swiftLang_4x.svg"
+            )),
+            "jb/light/file-scala_4x.svg" => {
+                Some(include_bytes!("../assets/icons/light/file-scala_4x.svg"))
+            }
+            "jb/light/file-go_4x.svg" => {
+                Some(include_bytes!("../assets/icons/light/file-go_4x.svg"))
+            }
+            "jb/light/file-html_4x.svg" => {
+                Some(include_bytes!("../assets/icons/light/file-html_4x.svg"))
+            }
+            "jb/file-kotlin_dark_4x.svg" => {
+                Some(include_bytes!("../assets/icons/file-kotlin_dark_4x.svg"))
+            }
+            "jb/file-Csharp_dark_4x.svg" => {
+                Some(include_bytes!("../assets/icons/file-Csharp_dark_4x.svg"))
+            }
+            "jb/file-sql_dark_4x.svg" => {
+                Some(include_bytes!("../assets/icons/file-sql_dark_4x.svg"))
+            }
+            "jb/file-ruby_dark_4x.svg" => {
+                Some(include_bytes!("../assets/icons/file-ruby_dark_4x.svg"))
+            }
+            "jb/file-php_dark_4x.svg" => {
+                Some(include_bytes!("../assets/icons/file-php_dark_4x.svg"))
+            }
+            "jb/file-swiftLang_dark_4x.svg" => {
+                Some(include_bytes!("../assets/icons/file-swiftLang_dark_4x.svg"))
+            }
+            "jb/file-scala_dark_4x.svg" => {
+                Some(include_bytes!("../assets/icons/file-scala_dark_4x.svg"))
+            }
+            "jb/file-go_dark_4x.svg" => Some(include_bytes!("../assets/icons/file-go_dark_4x.svg")),
+            "jb/file-html_dark_4x.svg" => {
+                Some(include_bytes!("../assets/icons/file-html_dark_4x.svg"))
+            }
+            "jb/file-css_4x.svg" => Some(include_bytes!("../assets/icons/file-css_4x.svg")),
             "jb/light/file-anyType_4x.svg" => {
                 Some(include_bytes!("../assets/icons/light/file-anyType_4x.svg"))
             }

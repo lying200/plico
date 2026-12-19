@@ -180,3 +180,12 @@ light/file-{rust,python}_4x.svg: platform/icons/src/language/{name}.svg.
 light/folder_4x.svg: platform/icons/src/expui/nodes/folder.svg.
 Only root SVG intrinsic width/height increased from 16 to 64 for HiDPI rasterization;
 viewBox, geometry, colors and upstream copyright comments preserved.
+
+Additional file icons from detachhead/rebased 4aec35256d765c217aa0d662b82ac4e860c396fd.
+Copyright JetBrains s.r.o. and contributors, Apache-2.0. Only intrinsic width and
+height changed to 64x64, preserving the original viewBox, paths and colors.
+Source for file-{name}_dark_4x.svg and light/file-{name}_4x.svg (suffix _dark for dark):
+platform/icons/src/language/{kotlin,go,ruby}.svg
+platform/icons/src/expui/language/{php,scala}.svg
+platform/icons/src/expui/fileTypes/{Csharp,html,sql,swiftLang}.svg
+file-css_4x.svg (both themes): platform/icons/src/expui/fileTypes/css.svg

@@ -1339,6 +1339,61 @@ mod lifecycle_tests {
         ParentElement as _, Render, Styled as _, Window, div, point, px,
     };
     struct Source(Entity<EditorState>);
+
+    #[gpui::test]
+    fn kotlin_language_survives_split_and_working_unified_diff(cx: &mut gpui::TestAppContext) {
+        use gpui::component::diff::DiffFile;
+        use plico::git::{Area, Change, Repository};
+
+        cx.update(gpui::component::init);
+        let mut working = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let old = "val name = \"old\"\n";
+            let new = "val name = \"new\"\n";
+            let path = "src/Greeter.kt";
+            let file = DiffFile::from_sources(Some((path, old)), Some((path, new))).unwrap();
+            assert_eq!(file.language().as_str(), "kotlin");
+            let history = cx.new(|cx| EditableDiff::snapshot(&file, path.as_ref(), window, cx));
+            let path = "build.gradle.kts";
+            let target = Target::new(
+                Repository::new("fixture"),
+                None,
+                Change {
+                    area: Area::Unstaged,
+                    path: path.into(),
+                    old_path: None,
+                    status: "M".into(),
+                },
+            )
+            .unwrap();
+            let contents = Contents {
+                original: old.into(),
+                working: plico::file_document::Document::new(new.as_bytes().to_vec()).unwrap(),
+            };
+            let view =
+                cx.new(|cx| EditableDiff::new(&target, contents, Documents::default(), window, cx));
+            for diff in [&history, &view] {
+                let diff = diff.read(cx);
+                for editor in [&diff.original, &diff.modified] {
+                    assert_eq!(editor.read(cx).language_name().as_str(), "kotlin");
+                }
+            }
+            working = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            working.unwrap().update(cx, |view, cx| {
+                view.set_unified(true, window, cx);
+                let editor = view.unified.as_ref().unwrap().editor.read(cx);
+                assert_eq!(editor.language_name().as_str(), "kotlin");
+            })
+        });
+    }
+
     #[gpui::test]
     fn theme_switch_preserves_open_diff_editors_and_selection(cx: &mut gpui::TestAppContext) {
         use gpui::component::{

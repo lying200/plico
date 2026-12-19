@@ -1497,30 +1497,91 @@ impl Notice {
 }
 
 pub(crate) fn file_language(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "rs" => "rust",
-        "py" | "pyi" => "python",
-        "js" | "jsx" | "mjs" | "cjs" => "javascript",
-        "ts" | "tsx" => "typescript",
-        "json" | "jsonc" => "json",
-        "toml" => "toml",
-        "yml" | "yaml" => "yaml",
-        "md" | "markdown" => "markdown",
-        "html" | "htm" => "html",
-        "css" => "css",
-        "go" => "go",
-        "java" => "java",
-        "c" | "h" => "c",
-        "cpp" | "cc" | "cxx" | "hpp" => "cpp",
-        "sh" | "bash" => "bash",
-        "xml" | "svg" => "xml",
-        _ => "plaintext",
+    use gpui_kit::component::{diff::detected_language, highlighter::Language};
+
+    // Editor-backed views must select the same grammar as the read-only Diff.
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match Language::from_str(&detected_language(&name)) {
+        Language::Plain => match path.extension().and_then(|ext| ext.to_str()) {
+            Some(ext) if ext.eq_ignore_ascii_case("xml") || ext.eq_ignore_ascii_case("svg") => {
+                "xml"
+            }
+            _ => "plaintext",
+        },
+        language => language.name(),
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod language_tests {
+    use super::{Path, file_language};
+    use gpui_kit::component::{
+        Rope,
+        diff::DiffFile,
+        highlighter::{HighlightTheme, SyntaxHighlighter},
+    };
+
+    #[test]
+    fn editor_and_diff_share_filename_rules() {
+        for (path, expected) in [
+            ("src/plugin/Greeter.KT", "kotlin"),
+            ("scripts/run.kts", "kotlin"),
+            ("build.gradle.kts", "kotlin"),
+            ("types.pyi", "python"),
+            ("app.jsx", "javascript"),
+            ("view.tsx", "tsx"),
+            ("types.mts", "typescript"),
+            ("config.jsonc", "json"),
+            ("README.markdown", "markdown"),
+            ("pipeline.yml", "yaml"),
+            ("lib.hpp", "cpp"),
+        ] {
+            assert_eq!(file_language(Path::new(path)), expected, "{path}");
+            assert_eq!(
+                DiffFile::added(path, "").language().as_str(),
+                expected,
+                "{path}"
+            );
+        }
+        assert_eq!(file_language(Path::new("icon.SVG")), "xml");
+        assert_eq!(file_language(Path::new("dir.kt/README")), "plaintext");
+        assert_eq!(file_language(Path::new("notes.unknown")), "plaintext");
+    }
+
+    #[test]
+    fn keywords_and_strings_have_foreground_colors_without_diff_decorations() {
+        let theme = HighlightTheme::default_dark();
+        for (path, code, keyword) in [
+            ("Greeter.kt", "fun greet() = \"hello\"", "fun"),
+            ("build.gradle.kts", "val name = \"hello\"", "val"),
+            ("App.cs", "class App { string name = \"hello\"; }", "class"),
+            ("query.sql", "SELECT 'hello';", "SELECT"),
+            ("app.rb", "def greet\n  \"hello\"\nend", "def"),
+            (
+                "app.php",
+                "<?php function greet() { return 'hello'; }",
+                "function",
+            ),
+            ("app.lua", "local name = 'hello'", "local"),
+            ("App.swift", "func greet() { print(\"hello\") }", "func"),
+            ("App.scala", "object App { def greet = \"hello\" }", "def"),
+            ("App.tsx", "const view = <div title=\"hello\" />;", "const"),
+        ] {
+            let language = file_language(Path::new(path));
+            let mut highlighter = SyntaxHighlighter::new(language);
+            assert!(highlighter.update(None, &Rope::from_str(code), None));
+            let styles = highlighter.styles(&(0..code.len()), theme.as_ref());
+            for (token, kind) in [(keyword, "keyword"), ("hello", "string")] {
+                let offset = code.find(token).unwrap();
+                let expected = theme.style.syntax.style(kind).unwrap().color.unwrap();
+                assert!(
+                    styles.iter().any(|(range, style)| {
+                        range.contains(&offset) && style.color == Some(expected)
+                    }),
+                    "{path} missing {kind} foreground for {token}"
+                );
+            }
+        }
     }
 }
 

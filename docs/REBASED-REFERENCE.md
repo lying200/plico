@@ -8,6 +8,18 @@
 
 当前范围和验收见 [项目计划](../PLAN.md)，查询开销和诊断方法见[架构说明](ARCHITECTURE.md#查询成本与证据)。下文保留各轮当时的验证范围。已归档资料可在仓库根目录用 `git show 提交号:文件路径` 查阅。下文 2026-10-29 至 30 日记录中的“性能审计”指 `1a2d98f:docs/PERFORMANCE-DESIGN-AUDIT-20261029.md`，原生操作速度对照单列如下。
 
+## Kotlin 与常用语言的 Diff 和文件图标
+
+Windows 隔离桌面 Rebased 1.1.20（262.10968.SNAPSHOT），独立 main、仅本地 bare origin，14 个文件先新增、再修改、再留未暂存修改。见 `artifacts/ref/` 的 `log.png`、`files.png`、`added-list.png`。选 Log 提交，右侧文件名前的类型图标不随新增绿／修改蓝变化，三个 Kotlin 文件均为紫色 K。双击文件打开 Diff，焦点进入正文，工具栏右端切换双栏／单栏。Greeter.kt 的 fun 和字符串分别为橙／绿，与整行及词内底色独立（`added.png`、`split.png`、`unified.png`）。Commit 树双击工作区文件同样着色（`work.png`、`local{,-toggle}.png`）。Script.kts、build.gradle.kts 有图标但正文近似纯文本（`added-{script,gradle}.png`、`unified-{5,1}.png`、`local-{script,gradle}.png`）。另见 `unified-{6..12,14}.png`，C#、Swift、SQL、TSX 有关键字色，Scala 样例未见。未验证快捷键。
+
+已读 Rebased `4aec35256d765c217aa0d662b82ac4e860c396fd`（与安装包不保证同版）。`platform/diff-impl/src/com/intellij/diff/` 下 DiffContentFactoryImpl.createDocumentFromBytes 保留路径，util/DiffUtil.createEditorHighlighter 按语言、文件或类型选择，tools/util/side/TwosideTextDiffViewer 的只读设置独立于高亮，tools/fragmented/UnifiedEditorHighlighter 按两侧原文创建并映射区间。Plico 的 project_view::file_language 漏项使 editable_diff 退回纯文本，现复用 gpui-component 的 diff::detected_language，kts 也启用 Kotlin。highlighter/languages.rs 为 C#、Swift 接入锁定版本自带的查询，TSX 使用现有 TypeScript 完整查询。保留按需加载、现有只读和缓存边界。
+
+上游 `platform/vcs-impl/shared/.../changes/ui/ChangesBrowser{ChangeNode,NodeRenderer}.java` 从 Change 附加图标回退到路径提供器及 VcsUtil，`plugins/textmate/.../TextMateBackedFileIconProvider.kt` 按扩展名取类型图标。按实机采用同一 Kotlin 图标，未套用 KotlinIcons.java 的脚本专用变体。Plico 仅在 ui_style::file_icon 和 assets::Assets 注册 JetBrains 资源，按主题选择，不引入 IDE 插件。来源见 assets/icons/SOURCE.txt。
+
+Islands Light 下同一仓库见 `artifacts/ref/light-{list,split}.png`，浅底紫色 K、蓝色 fun 和绿色字符串。两主题的 Lua 均显示文本图标，CSS 共用一个上游 SVG。隔离实例曾出现 IDE 错误通知，未遮挡本次核对区域。
+
+同仓库 Plico Windows 隐藏窗口，通过真实控件点击及 DirectX 读回验证。见 `artifacts/native-ui/diff-dark/` 的 `modified.png`、`added*.png`、`split.png`、`unified.png`、`{script,gradle}*.png` 和 `diff-light/` 的 `modified.png`、`local*.png`、`file*.png`。三种 Kotlin 文件的图标、历史新增单侧及修改双栏／单栏、工作区双栏／单栏、项目文件均通过。正文检测到深色 #CF8E6D／#6AAB73 和浅色 #0033B3／#067D17，分别对应关键字和字符串。保留差异包括单栏修改底色、TSX 原有 TS 图标与标签配色、C# string 类型名配色。其他语言抽查历史修改双栏及测试前景色，未逐语言覆盖全部视图，未做像素级验收。
+
 ## Fetch / Update / Push 速度对照（2026-10-29）
 
 性能审计推进阶段 1：`src/performance_trace.rs` 及 read_stream/operation_process/queue

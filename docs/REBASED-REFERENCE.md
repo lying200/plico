@@ -1,5 +1,169 @@
 # Rebased 源码对照入口
 
+## WSL 只读 Git 连接（2026-12-19，实施前）
+
+Windows 原生 Rebased 1.1.20，build 262.10968.SNAPSHOT。独立 WSL2 legion-wsl
+仓库 \\wsl.localhost\legion-wsl\tmp\wsl-locality-huqe89uw\repo，4096 跟踪文件、
+121 次提交、12 已暂存、36 未暂存、12 删除、16 未跟踪，origin 为同级本地 remote.git。
+仅在 fixture 的 info/exclude 排除 /.idea/。证据位于 artifacts/wsl-native/。
+首次隐藏启动仍有项目窗口，已结束。以下有效操作均在 CreateDesktop 创建的独立桌面，
+用 CreateProcess 的 lpDesktop 指定，不切换桌面。独立配置、缓存、HOME 和探针，
+仅信任测试目录。操作通过 Swing 事件线程触发，窗口 paint 截图。
+
+* rb-open.png 初次空表，isolated/log/idea.log 记录 Windows Git 拒绝 dubious ownership。
+  仅向测试进程传入该路径的 safe.directory 后重开。rb-loading.png 为加载中，
+  rb-ready.png 为未选择状态，中央按时间列出历史，右侧提示先选提交。
+  点击首行后 rb-log.png 显示 main / Update set 119、右上 8 个文件和下方提交详情，
+  first.log 记录 121 行。安装版日志实际选中 Git 2.54.0.windows.1，不能据此声称
+  它已启用 Native mode。截图中还有 IDE 错误通知，原因未确认。
+* 触发 ActivateCommitToolWindow，rb-list.png 左侧 Changes 更新中，rb-changes.png
+  列出 60 个已跟踪变更，逐项复选框、下方 Amend 和消息区，中央 Log 保留。
+  rb-file.png 为右侧历史文件树目录选择。rb-diff.png 仍为目录选择，未打开补丁。
+  未验证快捷键、真实键盘焦点、未跟踪分组数量、Diff 内容、取消与断连。15:43
+  收到控制台闪窗反馈后停止自建实例，暂停所有运行验证。Diff 接入待完成实机核对。
+
+恢复后用独立桌面重开，desktop-proof.txt 通过 EnumDesktopWindows 确认 PID 45476
+的可见窗口均在 PlicoTest4301706400754c02ae8db5f35930dde2。rb-wait.png 显示更新，
+该次 Windows Git status --porcelain -z --untracked-files=no --ignored=no -- .
+为 17993 ms。双击左侧 src/pkg000/item000.txt 后，rb-local.png、rb-verified.png
+显示 Commit 文件 Tab、1/60、左侧 174e231b 与右侧当前内容，行 34 为 new staged line，
+未勾选，未提交。复核 GitChangeUtils.java 的 dirtyPaths、-M、diffRange 和 name-status
+分离，映射到 git.rs 的 working_tree_changes_for、patch_context 与 working_copy.rs
+按需读取基线，保留原始工作区文件读取和保存路径。独立测试实例已发退出指令。
+
+对照 detachhead/rebased ce76b45f93425c39f2a211f1174e6679c9ece0aa，
+源码快照与安装版分开记录。已读 platform/platform-impl/eel/src/com/intellij/platform/ide/impl/wsl/ProductionWslIjentManager.kt
+的 getIjentSession、ijentIdLabel、关闭路径。按发行版与 root 标记隔离，复用启动中或
+运行中的会话，失败或终止后重建。以下路径相对 plugins/git4idea/backend/src/。
+config/GitEelExecutableDetectionHelper.kt 按根缓存环境内可执行文件探测，WSL 有独立开关。
+config/GitExecutable.kt 的 Wsl/Eel 转换路径，Wsl 可跳过 shell。commands/GitHandler.java
+启动前修正命令行。status/GitChangesCollector.java 逐项区分 index、工作树与原路径，
+history/GitLogUtil.java 按根建立 Log handler。changes/GitChangeUtils.java 用 name-status
+比较版本后解析状态与前后路径。
+
+本地映射为 src/git.rs 中明确选定的只读查询和 src/git_history_inputs.rs 的历史输入，
+传输层只替换进程边界。保留现有解析、HEAD 复核、限量与取消规则。拟只用默认 WSL
+身份，工作目录每次显式指定，不缓存命令结果。保留 Windows 原生仓库、普通 UNC、
+写操作、主机路径查询与专用流式消费者。无 UI、GPUI 或刷新策略调整。
+
+### WSL 只读执行范围
+
+* src/git/wsl.rs 仅供显式 review_read、review_head 及 HEAD 可达性遍历使用。
+  识别 wsl.localhost 和 wsl$，含扩展 UNC。发行版名限 ASCII 字母、数字、点、
+  连字符和下划线。只折叠发行版名大小写，每个请求从原始 UNC 重新提取绝对 Linux
+  工作树根，检查 .git，避免缺失的内层仓库向上找到另一个根。仅在 -- 后转换
+  路径分隔符，保留 grep、作者、字面路径和 icase 标志。拒绝含反斜杠、冒号或
+  尾点空格等不能无歧义转成 Windows 路径的状态和变更记录。
+* src/commit_changes.rs 的 Snapshot::load/refresh 使用 Review 模式。两次读取 HEAD、
+  全量或增量 status、双 M 路径按批 diff 均可复用。src/git_history_inputs.rs 和
+  src/git.rs 的历史元数据、分页 log、按父提交 diff-tree、HEAD rev-list 接入。
+  rev-list 继续调用 head_membership::read，按流保留当前页匹配的对象，不截断历史。
+  工作区补丁、提交补丁和 src/working_copy.rs 的基线按需读取，包括 ls-files、
+  ls-tree 和 cat-file。未跟踪文件预览、工作区磁盘读写仍走现有文件 API。
+* 原 command、operation_command、operation_process 和 read_stream_input 保持不变。
+  src/rollback_operation.rs 为回滚准备显式选择 Host。普通 local_changes 仍供子模块、
+  sequencer 等宿主调用，写操作的 HEAD/浅克隆复验、凭据及操作队列未切换。
+  设置查询、仓库发现、editor_directory 恢复检查、shallow 文件定位、ignored、
+  独立引用轮询、拓扑和其他专用流仍可能启动 Windows Git。Windows Git 对该 UNC 的
+  所有权检查仍适用，程序不会自动添加 safe.directory。Linux 绝对路径的 linked
+  worktree 能否被宿主发现或写入不属于此增量。
+
+### 协议、资源和配置差异
+
+使用系统目录的 wsl.exe 和项目 ProcessTree（CREATE_NO_WINDOW、Job 关闭时终止）。
+在 / 直接执行 /usr/bin/env -i 和发行版已有的 python3 -I -B -S，脚本由
+include_str! 嵌入，无落盘安装、服务、shell、登录脚本或用户 site 包。固定 PATH
+包括 /run/current-system/sw/bin 以兼容本机 Nix。仅默认非 root 身份，握手校验非零
+UID，单进程同时最多一个串行连接，切换发行版销毁旧连接，不接受逐请求指定身份。
+会话期间默认用户若在外部变更，需等重连才会重新解析。首次握手前缺少 WSL、
+Python 或 Git 等不可用情况沿用宿主查询。超时、取消、发送后断链、Git 错误和输出
+超限均不重放；下个独立请求可重建连接。未部署完整 IJent、通用文件服务或结果缓存。
+
+src/git/wsl_bridge.py 只收有界 UTF-8 JSON 路径与参数数组，每次重新启动 Git。
+Git stdin 为 DEVNULL。响应为带类型和小端长度/退出码的二进制帧，保留 NUL、stderr、
+非零状态和原有 8 MiB 上限，诊断只留 64 KiB 前缀及截断提示。请求最长 30 秒，
+等锁也可取消。取消持有连接的请求时关闭整个 Job，Linux 端忽略 SIGHUP、监听
+stdin EOF，终止并等待独立 Git 进程组，避免迟到输出串入下一次查询。空闲 60 秒释放。
+通过原有 PLICO_PERF_TRACE 可观察 wsl-query 和 fallback，不记录命令参数和原始路径。
+
+WSL 查询清空继承环境，禁止可选锁、懒拉取、传输协议、交互提示、hooks、签名显示和
+fsmonitor。禁用 Linux 系统/全局 Git 配置，保留仓库配置。status 和工作树 diff 前检查
+clean/process 过滤器，检测到时明确报错。该检查不构成任意不可信仓库的沙箱。
+全局忽略、换行、身份映射、平台文件模式、大小写、LFS 和 Git 版本差异可能改变结果。
+下列一致性结论只覆盖隔离配置和合成仓库。未验证多发行版、切换默认用户、缺失运行时、
+WSL1、恶意并发改写配置或复杂嵌套子模块。
+
+### 原生复验与复跑
+
+在同一工作树用接入前已构建的 Windows debug 程序和接入后程序分别打开上述 fixture。
+独立桌面 PlicoTest7e73WSLFixture，按 PID 核对窗口，PrintWindow 截图，定向窗口消息操作。
+证据均位于 artifacts/wsl-native/。base-ui.png、base-entry.png、base-status.png、
+base-patch.png、base-result.png 对照 new-log.png、new-status.png、new-patch.png。
+两个版本均加载 121 条，Commit 显示 60 个已跟踪文件，双击首项看到第 34 行
+new staged line。与 Rebased 对照，选中首条提交后右侧同样有 8 个文件。Plico 使用
+现有中文界面与统一 Diff，Rebased 为英文和左右 Diff。未做像素验收或滚动测试。
+
+首轮 old-startup.txt 与 after-startup.txt 的 history-prepaint 为 4459.665 和
+2495.911 ms，old-trace.jsonl 与 after-trace.jsonl 首个 changes 为 23292.934 和
+31.155 ms，含恢复检查的 changes-refresh 为 23482.718 和 245.306 ms。旧版随后还有
+一次 status 超时，新版第二次完整刷新仍花 2299.563 ms。单次 GUI 样本含并行构建负载，
+不是冷启动基准。新版首个 WSL rev-parse 含握手 258.697 ms，随后 log 7.137、
+rev-list 5.394、status 20.684、按需 ls-tree 5.592、cat-file 4.375 ms。
+本组截图在追加本地过滤器预检前取得。
+
+memory.txt 和 relay.txt 在新版显示 Diff 后用 Get-Process、Win32_Process 分次采样，
+Plico 工作集 138.8 MiB、私有 139.1 MiB，两个 wsl.exe 工作集约 9.4 和 12.5 MiB，
+conhost 约 7.8 MiB。各进程分列，不合计共享页，不含 GPU、WSL VM 和瞬时 Git 内存。
+关闭该测试窗口进程后，以上四个 PID 均已退出。没有证据将先前桌面闪窗归因于某一进程。
+
+PowerShell 7.2+，PATH 需有仓库工具链和 Windows Git，WSL 内需有 Git 与 Python 3。
+用 pwsh -NoProfile -File .\tools\test-wsl.ps1 -Distro legion-wsl 复跑。
+入口创建独立桌面和私有临时仓库，Windows 子进程使用 CREATE_NO_WINDOW，
+tools/wsl_fixture.py 用本地 bare remote、关闭自动换行和文件模式比较，按管道生命周期
+清理。三路在同一个新仓库内按 ABC、BCA、CAB 顺序运行。A 为原宿主读路径，B 为每次
+直接启动 WSL Git 的测试对照，C 为产品连接。计时包含 Plico API 解析和校验，
+不含渲染、结果序列化及 SHA-256。C 先单独测首次 HEAD，随后校验连接 UID、PID 未变。
+控制台和原始时间、每次结果摘要见 artifacts/wsl-live/ 下的独立日志。
+
+最终 WSL 专项记录 3f7f253f4a4745ebb1f4395ffcbcbc91.log，Windows Git
+2.54.0.windows.1、WSL2 legion-wsl Git 2.56.0、Rust 1.99.0 MSVC debug。
+第一次 HEAD 含握手 337.201 ms，三轮共用 UID 1000、Linux PID 1610476。
+时长为毫秒中位数，含同期其他构建和测试负载，不外推到用户仓库。
+
+| Plico API | A Windows UNC | B 每次启动 WSL | C 保持连接 |
+| --- | ---: | ---: | ---: |
+| Snapshot::load（两次 HEAD 和 status） | 20441.414 | 569.949 | 29.971 |
+| Repository::snapshot（100 条、引用和 HEAD 可达性） | 1462.100 | 1716.022 | 33.335 |
+| Repository::patch（含工作树 HEAD 复核） | 968.524 | 676.898 | 21.139 |
+
+27 份结果按任务分组 SHA-256 一致。检查了完整变更快照、历史行、分支标签、
+引用映射、HEAD 成员、分页标志、补丁文本和 index 字节不变。B 对照直接运行
+Linux Git；C 额外执行本地过滤器预检。另有 3 项真实 WSL 测试通过，包括
+两种 UNC、中文和空格、字面方括号、linked worktree、并发跨根、拒绝误读父仓库、
+Host 回滚快照不建连接、外部过滤器、Git 错误、超限、排队取消、正在运行的 Git
+取消、缩短时限后的超时/空闲回收、活跃/空闲断链、新请求重连和父进程直接退出。
+用自建 FIFO 阻塞真实 Git，独立读取 /proc 验证代理和 Git 子进程退出。
+代理 PID 1624093 在首次 HEAD 后 VmRSS 为 15948 KiB，完成上述三种请求后
+为 16000 KiB，VmHWM 同值，未含 Git 子进程、Windows 端和 GPU。
+此前 724f4d7eb4614026b232f4c9019bd675.log 因与 core 并行链接同名测试程序出现
+LNK1104，待 core 离开该二进制后复跑通过，未改测试断言。
+
+加入本地过滤器预检后再次在同一私有桌面验收（PID 42080），证据为
+artifacts/wsl-native/ 下 verified-desktop.txt、verified-history.png、
+verified-status.png、verified-diff.png、verified-startup.txt 和 verified-trace.jsonl。
+121 条历史预绘 2381.300 ms，首次 rev-parse 241.982 ms、log 7.818 ms、
+rev-list 9.692 ms、status 19.897 ms、changes 28.108 ms、完整 changes-refresh
+230.308 ms、ls-tree 4.980 ms、cat-file 4.132 ms。已复核相同首行、8 个文件、
+60 项与新增行，未修改界面。
+
+本地验证记录位于 artifacts/wsl-native/。sanity.log 的 cargo fmt --package plico
+-- --check、Windows debug 构建、3 项协议单元测试通过。4 项需要临时 WSL 环境的
+测试经上述专用入口另行通过。lint.log 与 final-build.log 记录 doctest（0 项）及
+clippy --locked --no-default-features --all-targets 通过，仓库仍有原有警告。
+desktop.log 记录隔离 desktop -E 'test(changes_refresh::) | test(diff_tab::editable_navigation_tests)'
+定向 12 项通过，另 179 项未选。提交时隔离 core 仍在运行，结果目录为
+artifacts/test-runs/aa00-18f29894c1c3e174-0，未将进行中的套件算作已通过。
+
 仓库：https://github.com/detachhead/rebased
 
 长期参考 checkout：`~/projects/rebased`，与 Plico 平级（本机为 `C:/Users/echoyn/projects/rebased`）。2026-10-28 获取的 `master` 快照为 `245042348669114adb8e24e5b0fc0ce73763f3c4`，从本轮文本校对开始采用；使用 shallow、blobless、sparse clone，按需扩展源码目录。后续更新时记录实际 commit，不把浮动分支当作版本依据。

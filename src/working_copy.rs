@@ -51,7 +51,7 @@ pub fn read_base(target: &Target, cancel: &Cancel) -> Result<String, String> {
         // Resolve the object first, then read by immutable ID. In particular an
         // index refresh between these commands cannot mix two index versions.
         let listing = if id.area == Area::Unstaged {
-            repo.read(
+            repo.review_read(
                 &[
                     OsStr::new("--literal-pathspecs"),
                     OsStr::new("ls-files"),
@@ -65,7 +65,7 @@ pub fn read_base(target: &Target, cancel: &Cancel) -> Result<String, String> {
         } else {
             // A formerly untracked/added tab can outlive an external commit.
             // Resolve today's HEAD, rather than trusting the original status letter.
-            let head = repo.read(
+            let head = repo.review_read(
                 &[
                     OsStr::new("rev-parse"),
                     OsStr::new("--revs-only"),
@@ -83,7 +83,7 @@ pub fn read_base(target: &Target, cancel: &Cancel) -> Result<String, String> {
                 return Err("Invalid HEAD".into());
             }
             let read = |path: &Path| {
-                repo.read(
+                repo.review_read(
                     &[
                         OsStr::new("--literal-pathspecs"),
                         OsStr::new("ls-tree"),
@@ -138,7 +138,8 @@ pub fn read_base(target: &Target, cancel: &Cancel) -> Result<String, String> {
             return Err("Invalid base object ID".into());
         }
         let oid = OsString::from(oid);
-        let bytes = repo.read(&[OsStr::new("cat-file"), OsStr::new("blob"), &oid], cancel)?;
+        let bytes =
+            repo.review_read(&[OsStr::new("cat-file"), OsStr::new("blob"), &oid], cancel)?;
         let document = Document::new(bytes).map_err(|e| format!("Unsupported diff base: {e:?}"))?;
         document.comparison_text(document.text())
     };

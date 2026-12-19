@@ -29,7 +29,7 @@ enum Fingerprint {
 
 pub fn prepare(repo: &Repository, cancel: &Cancel) -> Result<Prepared, String> {
     check_state(repo, cancel)?;
-    let snapshot = Snapshot::load(repo, cancel)?;
+    let snapshot = Snapshot::load_with(repo, crate::git::ReadMode::Host, cancel)?;
     let changes: Vec<_> = snapshot
         .files
         .iter()

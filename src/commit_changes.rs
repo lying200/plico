@@ -1,6 +1,6 @@
 //! Non-staging Commit view metadata, translated from Rebased GitChangesCollector
 //! (4aec352). Review areas remain separate; this model never changes the index.
-use crate::git::{Area, Cancel, Change, Repository, WorkingTreeChange};
+use crate::git::{Area, Cancel, Change, ReadMode, Repository, WorkingTreeChange};
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
@@ -77,11 +77,18 @@ impl Snapshot {
                 .sum::<usize>()
     }
     pub fn load(repo: &Repository, token: &Cancel) -> Result<Self, String> {
+        Self::load_with(repo, ReadMode::Review, token)
+    }
+    pub(crate) fn load_with(
+        repo: &Repository,
+        mode: ReadMode,
+        token: &Cancel,
+    ) -> Result<Self, String> {
         let mut trace = crate::performance_trace::Span::new("request", "changes", Some(&repo.path));
         trace.outcome("error");
-        let head = crate::commit_operation::head(repo, token)?;
-        let review_versions = repo.local_changes(token)?;
-        let snapshot = Self::from_versions(repo, head, review_versions, token)?;
+        let head = mode.head(repo, token)?;
+        let review_versions = repo.status_with(mode, token)?;
+        let snapshot = Self::from_versions(repo, mode, head, review_versions, token)?;
         trace.outcome("ok");
         Ok(snapshot)
     }
@@ -103,7 +110,7 @@ impl Snapshot {
         if scope.is_empty() {
             return Ok(self.clone());
         }
-        let head = crate::commit_operation::head(repo, token)?;
+        let head = repo.review_head(token)?;
         if head != self.head {
             return Self::load(repo, token);
         }
@@ -125,10 +132,11 @@ impl Snapshot {
             return Self::load(repo, token);
         }
         crate::git::sort_status(&mut versions);
-        Self::from_versions(repo, head, versions, token)
+        Self::from_versions(repo, ReadMode::Review, head, versions, token)
     }
     fn from_versions(
         repo: &Repository,
+        mode: ReadMode,
         head: Option<String>,
         review_versions: Vec<Change>,
         token: &Cancel,
@@ -149,13 +157,14 @@ impl Snapshot {
             Vec::new()
         } else {
             repo.working_tree_changes_for(
+                mode,
                 head.as_deref()
                     .ok_or("HEAD changed; refresh local changes")?,
                 &both_modified,
                 token,
             )?
         };
-        if crate::commit_operation::head(repo, token)? != head {
+        if mode.head(repo, token)? != head {
             return Err("HEAD changed; refresh local changes".into());
         }
         let files = collect(&review_versions, &net)?;

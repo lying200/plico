@@ -38,24 +38,25 @@ impl HistoryInputs {
 }
 impl Repository {
     pub(crate) fn history_inputs(&self, token: &Cancel) -> Result<HistoryInputs> {
-        self.text(&["rev-parse", "--git-dir"], token)?;
-        let refs = self.text(&[
+        self.review_text(&["rev-parse", "--git-dir"], token)?;
+        let refs = self.review_text(&[
             "for-each-ref",
             "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream)%00%(upstream:remotename)%00%(objecttype)%00%(*objecttype)%00%(HEAD)%00%(upstream:remoteref)%00%(push)",
             "refs/heads", "refs/remotes", "refs/tags", "refs/replace",
         ], token)?;
-        let remotes = self.text(&["remote"], token)?;
+        let remotes = self.review_text(&["remote"], token)?;
         let head = self
-            .text(&["rev-parse", "--verify", "HEAD"], token)
+            .review_text(&["rev-parse", "--verify", "HEAD"], token)
             .ok()
             .map(|v| v.trim().to_owned());
         // No HEAD=* row exists on an unborn branch. Preserve symbolic HEAD as
         // an independent input rather than misclassifying it as detached.
         let branch = self
-            .text(&["symbolic-ref", "--quiet", "HEAD"], token)
+            .review_text(&["symbolic-ref", "--quiet", "HEAD"], token)
             .ok()
             .and_then(|v| v.trim_end().strip_prefix("refs/heads/").map(str::to_owned));
-        let shallow = self.shallow_boundaries(token)?;
+        let shallow = self.review_text(&["rev-parse", "--is-shallow-repository"], token)?;
+        let shallow = self.boundaries(shallow.trim() == "true", token)?;
         if token.cancelled() {
             return Err("Cancelled".into());
         }

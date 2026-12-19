@@ -3,6 +3,8 @@
 mod history_inputs;
 #[path = "git_push_changes.rs"]
 mod push_changes;
+#[cfg(windows)]
+mod wsl;
 pub(crate) use history_inputs::HistoryInputs;
 use std::{
     collections::{HashMap, HashSet},
@@ -300,6 +302,28 @@ pub struct Details {
 #[derive(Clone, Debug)]
 pub struct Repository {
     pub path: PathBuf,
+}
+
+/// The rollback planner also builds a changes snapshot. Its reads must use
+/// exactly the same host Git and configuration as the subsequent operation.
+#[derive(Clone, Copy)]
+pub(crate) enum ReadMode {
+    Host,
+    Review,
+}
+impl ReadMode {
+    fn read(self, repo: &Repository, args: &[&OsStr], token: &Cancel) -> Result<Vec<u8>> {
+        match self {
+            Self::Host => repo.read(args, token),
+            Self::Review => repo.review_read(args, token),
+        }
+    }
+    pub(crate) fn head(self, repo: &Repository, token: &Cancel) -> Result<Option<String>> {
+        match self {
+            Self::Host => crate::commit_operation::head(repo, token),
+            Self::Review => repo.review_head(token),
+        }
+    }
 }
 
 fn utf8(data: Vec<u8>) -> Result<String> {
@@ -931,6 +955,36 @@ impl Repository {
             token,
             move |out, _| crate::path_tree::index_children(out, &owned_prefix),
         )
+    }
+    /// Only review callers opt in. Operations, including preflight and
+    /// postcondition checks, retain their original host command.
+    pub(crate) fn review_read(&self, args: &[&OsStr], token: &Cancel) -> Result<Vec<u8>> {
+        #[cfg(windows)]
+        if let Some(result) = wsl::query(&self.path, args, token) {
+            return result?.data();
+        }
+        self.read(args, token)
+    }
+    fn review_text(&self, args: &[&str], token: &Cancel) -> Result<String> {
+        utf8(self.review_read(&args.iter().map(OsStr::new).collect::<Vec<_>>(), token)?)
+    }
+    pub(crate) fn review_head(&self, token: &Cancel) -> Result<Option<String>> {
+        #[cfg(windows)]
+        if let Some(result) = wsl::query(
+            &self.path,
+            &["rev-parse", "--verify", "--quiet", "HEAD"].map(OsStr::new),
+            token,
+        ) {
+            let reply = result?;
+            if reply.code == 1 {
+                return Ok(None);
+            }
+            let head = utf8(reply.data()?)?;
+            return is_oid(head.trim())
+                .then(|| Some(head.trim().to_owned()))
+                .ok_or_else(|| "Cannot determine current HEAD".into());
+        }
+        crate::commit_operation::head(self, token)
     }
     pub(crate) fn read(&self, args: &[&OsStr], token: &Cancel) -> Result<Vec<u8>> {
         self.read_stream(args, token, |out, flag| drain(out, OUTPUT_LIMIT, flag))
@@ -1726,7 +1780,7 @@ impl Repository {
                     query.push("--no-walk=unsorted");
                     query.extend(chunk.iter().map(String::as_str));
                     query.push("--");
-                    commits.extend(parse_history(&self.text(&query, token)?)?);
+                    commits.extend(parse_history(&self.review_text(&query, token)?)?);
                 }
                 let mut by_id: HashMap<_, _> =
                     commits.into_iter().map(|c| (c.id.clone(), c)).collect();
@@ -1744,7 +1798,7 @@ impl Repository {
                 if let Some(filter) = text_filter {
                     args.extend(filter.paths.iter().map(String::as_str));
                 }
-                commits = parse_history(&self.text(&args, token)?)?;
+                commits = parse_history(&self.review_text(&args, token)?)?;
             }
         }
 
@@ -1813,6 +1867,10 @@ impl Repository {
         }
         if !is_oid(head) {
             return Err("Invalid history root".into());
+        }
+        #[cfg(windows)]
+        if let Some(result) = wsl::membership(&self.path, head, commits, token) {
+            return result;
         }
         let remaining = commits.iter().map(|c| c.id.clone()).collect();
         let query = token.clone();
@@ -1954,10 +2012,10 @@ impl Repository {
     }
 
     pub(crate) fn shallow_boundaries(&self, token: &Cancel) -> Result<(bool, HashSet<String>)> {
-        let shallow = self
-            .text(&["rev-parse", "--is-shallow-repository"], token)?
-            .trim()
-            == "true";
+        let shallow = self.text(&["rev-parse", "--is-shallow-repository"], token)?;
+        self.boundaries(shallow.trim() == "true", token)
+    }
+    fn boundaries(&self, shallow: bool, token: &Cancel) -> Result<(bool, HashSet<String>)> {
         // Git hides parents of shallow commits in log output. Keep the explicit
         // boundary IDs so those rows cannot be mistaken for genuine roots.
         let mut boundaries = HashSet::new();
@@ -2060,8 +2118,9 @@ impl Repository {
                 args.push("--root");
             }
             args.extend([commit.id.as_str(), "--"]);
-            let files =
-                parse_names(&self.read(&args.iter().map(OsStr::new).collect::<Vec<_>>(), token)?)?;
+            let files = parse_names(
+                &self.review_read(&args.iter().map(OsStr::new).collect::<Vec<_>>(), token)?,
+            )?;
             if files.len() > crate::combined_changes::MAX_INPUT_CHANGES.saturating_sub(count) {
                 return Err("Log preview exceeds the change limit".into());
             }
@@ -2312,7 +2371,11 @@ impl Repository {
     }
 
     pub fn local_changes(&self, token: &Cancel) -> Result<Vec<Change>> {
-        let bytes = self.read(
+        self.status_with(ReadMode::Host, token)
+    }
+    pub(crate) fn status_with(&self, mode: ReadMode, token: &Cancel) -> Result<Vec<Change>> {
+        let bytes = mode.read(
+            self,
             &[
                 OsStr::new("status"),
                 OsStr::new("--porcelain=v1"),
@@ -2330,7 +2393,7 @@ impl Repository {
         token: &Cancel,
     ) -> Result<Vec<Change>> {
         let Some(paths) = scope.query_paths() else {
-            return self.local_changes(token);
+            return self.status_with(ReadMode::Review, token);
         };
         if token.cancelled() {
             return Err("Cancelled".into());
@@ -2366,10 +2429,10 @@ impl Repository {
         args.extend(paths.iter().map(|path| path.as_os_str()));
         #[cfg(windows)]
         args.extend(query_paths.iter().map(|path| path.as_os_str()));
-        parse_status(&self.read(&args, token)?)
+        parse_status(&self.review_read(&args, token)?)
     }
     fn working_tree_base(&self, token: &Cancel) -> Result<String> {
-        match crate::commit_operation::head(self, token)? {
+        match self.review_head(token)? {
             Some(head) => Ok(head),
             None => self.empty_tree_id(token),
         }
@@ -2441,7 +2504,7 @@ impl Repository {
     /// Unversioned files and conflicts are obtained separately from local_changes.
     pub fn working_tree_changes(&self, token: &Cancel) -> Result<Vec<WorkingTreeChange>> {
         let base = self.working_tree_base(token)?;
-        let bytes = self.read(
+        let bytes = self.review_read(
             &[
                 OsStr::new("diff"),
                 OsStr::new("--name-status"),
@@ -2471,6 +2534,7 @@ impl Repository {
     /// index and worktree. Caller owns the before/after HEAD consistency check.
     pub(crate) fn working_tree_changes_for(
         &self,
+        mode: ReadMode,
         base: &str,
         paths: &[PathBuf],
         token: &Cancel,
@@ -2494,7 +2558,7 @@ impl Repository {
             ];
             args.extend(batch.iter().map(|p| p.as_os_str()));
             changes.extend(
-                parse_names(&self.read(&args, token)?)?
+                parse_names(&mode.read(self, &args, token)?)?
                     .into_iter()
                     .map(|c| WorkingTreeChange {
                         path: c.path,
@@ -2665,7 +2729,7 @@ impl Repository {
         if let Some(old) = &change.old_path {
             args.push(old.as_os_str());
         }
-        let mut patch = utf8(self.read(&args, token)?)?;
+        let mut patch = utf8(self.review_read(&args, token)?)?;
         // Git omits text for identical blobs (rename or executable-bit change).
         // The editor still needs both complete sides, as Rebased revision content does.
         let metadata_only = !patch
@@ -2686,7 +2750,8 @@ impl Repository {
                 &change.path
             });
             // cat-file requires a blob: never interpret trees or gitlinks as text.
-            let bytes = self.read(&[OsStr::new("cat-file"), OsStr::new("blob"), &spec], token)?;
+            let bytes =
+                self.review_read(&[OsStr::new("cat-file"), OsStr::new("blob"), &spec], token)?;
             if bytes.contains(&0) {
                 return Err("Binary file — text preview unavailable".into());
             }

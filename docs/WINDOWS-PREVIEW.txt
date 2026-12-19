@@ -13,10 +13,19 @@ Plico — Windows 开发预览版
 运行环境
 Windows x64，需要安装 Git for Windows 并让 git.exe 可从 PATH 找到。
 字体和图标已内嵌，不需要另外安装。该包不包含 Git。
+打开 \\wsl.localhost\发行版\路径 或 \\wsl$\发行版\路径 下的工作树时，
+只读 Git 查询可复用发行版内的连接，需要默认非 root 用户、Python 3 和 Git。
+WSL 文件定位与正文搜索另需 Python 3 和 ripgrep（rg），缺少工具会显示错误。
+写操作仍由 Git for Windows 检查和执行。Plico 不会自动修改 Git 仓库信任设置。
 
 快捷键
 Ctrl+O：打开仓库；Ctrl+F5：刷新
 Ctrl+F：聚焦 Text or hash 查询；Ctrl+Shift+C：复制提交 ID
+连按两次 Shift：按文件名或路径定位当前项目文件。输入 src/main.rs:30 可跳到第 30 行。
+Ctrl+Shift+F：在当前工作树中查找已保存的正文。排除框可输入目录名或逗号分隔的匹配规则。
+两种搜索均可用上下方向键选择、Enter 打开、Esc 关闭。打开已有文件会保留编辑草稿。
+搜索跳过 .git、node_modules、项目忽略项、符号链接和超过 5 MiB 的文件。
+文件定位最多列出 200 项。正文按 UTF-8 文本查找，最多显示 500 个匹配行。
 Ctrl+D：打开 Diff Tab；Esc：关闭活动 Diff Tab
 普通文件正文中 Esc 清除选择并保留Tab；Ctrl+F4关闭当前文件Tab。
 F4：从当前 Diff／历史预览跳转到工作区源码；可先点击正文定位行，

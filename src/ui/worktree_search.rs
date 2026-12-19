@@ -7,6 +7,7 @@ pub(super) struct Panel {
     root: PathBuf,
     query: Entity<InputState>,
     exclude: Entity<InputState>,
+    exclude_enabled: bool,
     token: Cancel,
     task: Task<()>,
     loading: bool,
@@ -39,7 +40,11 @@ impl Panel {
         if !self.loading {
             return;
         }
-        let exclude = self.exclude.read(cx).value();
+        let exclude = if self.exclude_enabled {
+            self.exclude.read(cx).value()
+        } else {
+            SharedString::default()
+        };
         let root = self.root.clone();
         self.token = Cancel::default();
         let token = self.token.clone();
@@ -116,14 +121,14 @@ impl Panel {
             };
         }
         if self.query.read(cx).value().is_empty() {
-            return String::new();
+            return t("Type search query to find in files").into();
         }
         let mut status = if self.results.truncated {
             t("First 500 lines only").into()
         } else if self.results.hits.is_empty() {
             t("No matches found").into()
         } else {
-            format!("{}  {}", t("Matching lines"), self.results.hits.len())
+            String::new()
         };
         if self.results.skipped > 0 {
             status.push_str(&format!(
@@ -134,14 +139,190 @@ impl Panel {
         }
         status
     }
+    fn count(&self) -> String {
+        let hits = &self.results.hits;
+        if hits.is_empty() {
+            return String::new();
+        }
+        // Both scanners emit one contiguous group per file.
+        let files = 1 + hits
+            .windows(2)
+            .filter(|pair| pair[0].path != pair[1].path)
+            .count();
+        let matches = hits.iter().map(|hit| hit.occurrences).sum::<usize>();
+        let extra = if self.results.truncated
+            || hits
+                .iter()
+                .any(|hit| hit.occurrences > scanner::COUNT_LIMIT)
+        {
+            "+"
+        } else {
+            ""
+        };
+        if i18n::is_chinese() {
+            format!("{files} 个文件中有 {matches}{extra} 个匹配项")
+        } else {
+            let noun = if matches == 1 { "match" } else { "matches" };
+            let plural = if files == 1 { "" } else { "s" };
+            format!("{matches}{extra} {noun} in {files} file{plural}")
+        }
+    }
+
+    fn preview(&self, hit: &Hit, height: f32, cx: &App) -> impl IntoElement + use<> {
+        let p = crate::ui_theme::palette(cx);
+        let size = crate::ui_font::editor_size(cx);
+        let line_height = (size.as_f32() * 1.7).round().max(22.);
+        let visible = ((height - 37.) / line_height).floor().max(1.) as usize;
+        let selected = hit.line - hit.context_start;
+        let first = selected
+            .saturating_sub(visible / 2)
+            .min(hit.context.len().saturating_sub(visible));
+        let gutter = px(34. + (hit.line + 1).to_string().len().saturating_sub(2) as f32 * 10.);
+        let parent = hit
+            .path
+            .parent()
+            .unwrap_or(std::path::Path::new(""))
+            .display()
+            .to_string();
+        let name = hit
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let line_color = rgb(crate::ui_theme::color(cx, 0x1f2024, 0xf2f5fa));
+        let line_numbers = rgb(crate::ui_theme::color(cx, 0x535962, 0x858a94));
+        let border = rgb(p.popup_border);
+        v_flex()
+            .h(px(height))
+            .overflow_hidden()
+            .child(div().mx(px(12.)).h(px(1.)).bg(border))
+            .child(
+                h_flex()
+                    .px(px(23.))
+                    .h(px(36.))
+                    .gap_2()
+                    .child(div().max_w(relative(0.52)).truncate().child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(crate::ui_theme::color(cx, 0x787e89, 0x666c75)))
+                            .child(parent),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .bg(rgb(p.background))
+                    .font_family(crate::ui_font::editor_family(cx))
+                    .text_size(size)
+                    .line_height(px(line_height))
+                    .children(
+                        hit.context
+                            .iter()
+                            .enumerate()
+                            .skip(first)
+                            .take(visible)
+                            .map(|(i, text)| {
+                                let current = i == selected;
+                                h_flex()
+                                    .h(px(line_height))
+                                    .flex_shrink_0()
+                                    .when(current, |row| row.bg(line_color))
+                                    .child(
+                                        div()
+                                            .w(gutter)
+                                            .h_full()
+                                            .flex_shrink_0()
+                                            .pr(px(9.))
+                                            .text_right()
+                                            .border_r_1()
+                                            .border_color(border)
+                                            .text_color(if current {
+                                                rgb(p.muted)
+                                            } else {
+                                                line_numbers
+                                            })
+                                            .child((hit.context_start + i + 1).to_string()),
+                                    )
+                                    .child(
+                                        div()
+                                            .pl(px(2.))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .when(current, |v| v.child(highlighted(hit, true, cx)))
+                                            .when(!current, |v| v.child(text.clone())),
+                                    )
+                            }),
+                    )
+                    .child(div().flex_1().w(gutter).border_r_1().border_color(border)),
+            )
+    }
+
+    fn list(&self, height: f32, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let p = crate::ui_theme::palette(cx);
+        let selected = rgb(crate::ui_theme::color(cx, 0x2a4572, 0xd0dffe));
+        let muted = rgb(crate::ui_theme::color(cx, 0x787e89, 0x666c75));
+        uniform_list(
+            "worktree-results",
+            self.results.hits.len(),
+            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|i| {
+                        let hit = &s.results.hits[i];
+                        let label = format!("{} {}", hit.path.display(), hit.line + 1);
+                        h_flex()
+                            .id(("search-hit", i))
+                            .w_full()
+                            .h(px(24.))
+                            .line_height(px(20.))
+                            .rounded(px(4.))
+                            .px(px(9.))
+                            .gap_2()
+                            .cursor_pointer()
+                            .when(i == s.selected, |row| row.bg(selected))
+                            .when(i != s.selected, |row| row.hover(|v| v.bg(rgb(p.hover))))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(highlighted(hit, false, cx)),
+                            )
+                            .child(
+                                div()
+                                    .max_w(relative(0.48))
+                                    .truncate()
+                                    .when(i != s.selected, |v| v.text_color(muted))
+                                    .child(label),
+                            )
+                            .on_click(cx.listener(move |s, _, w, cx| s.open(i, w, cx)))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .h(px(height))
+        .track_scroll(&self.scroll)
+    }
 }
 
-fn highlighted(hit: &Hit) -> StyledText {
+fn highlighted(hit: &Hit, preview: bool, cx: &App) -> StyledText {
+    let bg = if preview {
+        crate::ui_theme::color(cx, 0x325b4b, 0xc6e9ce)
+    } else {
+        crate::ui_theme::color(cx, 0xbb974e, 0xffdf96)
+    };
     StyledText::new(hit.text.clone()).with_highlights([(
         hit.matched.clone(),
         HighlightStyle {
-            background_color: Some(rgb(0xe1ad50).into()),
-            color: Some(rgb(0x191a1c).into()),
+            background_color: Some(rgb(bg).into()),
+            color: (!preview).then(|| rgb(0x080808).into()),
             ..Default::default()
         },
     )])
@@ -149,11 +330,38 @@ fn highlighted(hit: &Hit) -> StyledText {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::ui_theme::palette(cx);
-        let height = (w.viewport_size().height.as_f32() - 320.).clamp(90., 330.);
+        let p = crate::ui_theme::palette(cx);
+        let height = (w.viewport_size().height.as_f32() - 58.).clamp(330., 865.);
+        let body = height - 126. - 43.;
+        let list_height = (body * 0.33).round();
+        let current = self.results.hits.get(self.selected);
+        let status = self.status(cx);
+        let background = rgb(crate::ui_theme::color(cx, 0x26282c, 0xf7f8fa));
+        let scope = rgb(crate::ui_theme::color(cx, 0x494b4e, 0xdfe2e7));
+        let muted = rgb(crate::ui_theme::color(cx, 0x787e89, 0x666c75));
+        let outline = rgb(crate::ui_theme::color(cx, 0x50535c, 0xb4b8bf));
+        let focus = rgb(crate::ui_theme::color(cx, 0x3574f0, 0x315fbd));
+        let input = |field: &Entity<InputState>| {
+            let focused = field.read(cx).focus_handle(cx).is_focused(w);
+            Input::new(field)
+                .focus_bordered(false)
+                .rounded(px(4.))
+                .border_color(if focused { focus } else { outline })
+                .when(focused, |input| input.border_2())
+                .cleanable(true)
+        };
+        let query = input(&self.query)
+            .prefix(jb_icon("search_dark.svg"))
+            .min_h(px(32.))
+            .w_full();
+        let exclude = input(&self.exclude).small().min_h(px(27.));
         v_flex()
+            .h(px(height))
+            .flex_shrink_0()
             .w_full()
-            .gap_2()
+            .bg(background)
+            .text_color(rgb(p.foreground))
+            .text_size(px(12.))
             .capture_action(cx.listener(|s, _: &MoveDown, _, cx| s.select(true, cx)))
             .capture_action(cx.listener(|s, _: &MoveUp, _, cx| s.select(false, cx)))
             .capture_action(cx.listener(|s, _: &Enter, w, cx| {
@@ -162,107 +370,111 @@ impl Render for Panel {
             }))
             .child(
                 h_flex()
-                    .pr_8()
-                    .gap_2()
+                    .h(px(42.))
+                    .pl(px(20.))
+                    .pr(px(14.))
+                    .gap(px(10.))
                     .child(
                         div()
-                            .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t("Find in Files")),
                     )
-                    .child(div().text_color(rgb(palette.muted)).child(t("Exclude")))
                     .child(
                         div()
-                            .w(px(225.))
-                            .child(Input::new(&self.exclude).small().cleanable(true)),
-                    ),
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(muted)
+                            .child(self.count()),
+                    )
+                    .child(
+                        crate::ui_style::checkbox("search-enable-exclude", cx)
+                            .checked(self.exclude_enabled)
+                            .label(t("Exclude"))
+                            .on_click(cx.listener(|s, enabled, w, cx| {
+                                s.exclude_enabled = *enabled;
+                                if *enabled {
+                                    s.exclude.read(cx).focus_handle(cx).focus(w, cx);
+                                } else {
+                                    s.exclude.update(cx, |field, cx| field.set_value("", w, cx));
+                                    s.query.read(cx).focus_handle(cx).focus(w, cx);
+                                }
+                                s.update_query(cx);
+                            })),
+                    )
+                    .child(div().w(px(188.)).child(exclude)),
             )
-            .child(Input::new(&self.query).cleanable(true))
+            .child(h_flex().h(px(38.)).px(px(6.)).child(query))
             .child(
-                div()
-                    .h(px(22.))
-                    .text_sm()
-                    .truncate()
-                    .text_color(rgb(if self.error.is_some() {
-                        palette.error
-                    } else {
-                        palette.muted
-                    }))
-                    .child(self.status(cx)),
-            )
-            .child(
-                uniform_list(
-                    "worktree-results",
-                    self.results.hits.len(),
-                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .map(|i| {
-                                let hit = &s.results.hits[i];
-                                let first = i == 0 || s.results.hits[i - 1].path != hit.path;
-                                h_flex()
-                                    .id(("search-hit", i))
-                                    .w_full()
-                                    .h(px(28.))
-                                    .rounded(px(4.))
-                                    .px_2()
-                                    .gap_2()
-                                    .cursor_pointer()
-                                    .when(i == s.selected, |row| row.bg(rgb(palette.selection)))
-                                    .when(i != s.selected, |row| {
-                                        row.hover(|v| v.bg(rgb(palette.hover)))
-                                    })
-                                    .child(
-                                        div()
-                                            .w(px(46.))
-                                            .text_right()
-                                            .child((hit.line + 1).to_string()),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().truncate().child(highlighted(hit)),
-                                    )
-                                    .when(first, |row| {
-                                        row.child(
-                                            div()
-                                                .max_w(relative(0.46))
-                                                .truncate()
-                                                .text_sm()
-                                                .when(i != s.selected, |v| {
-                                                    v.text_color(rgb(palette.muted))
-                                                })
-                                                .child(hit.path.display().to_string()),
-                                        )
-                                    })
-                                    .on_click(cx.listener(move |s, _, w, cx| s.open(i, w, cx)))
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .h(px(height))
-                .track_scroll(&self.scroll),
-            )
-            .child(
-                v_flex()
-                    .border_t_1()
-                    .border_color(rgb(palette.popup_border))
-                    .pt_2()
-                    .gap_1()
-                    .h(px(90.))
-                    .overflow_hidden()
-                    .when_some(self.results.hits.get(self.selected), |pane, hit| {
-                        pane.child(
+                h_flex()
+                    .h(px(46.))
+                    .pt(px(4.))
+                    .line_height(px(19.))
+                    .px(px(20.))
+                    .gap_3()
+                    .text_size(px(11.5))
+                    .child(
+                        div()
+                            .rounded(px(4.))
+                            .bg(scope)
+                            .px(px(7.))
+                            .py(px(2.))
+                            .child(t("In Project")),
+                    )
+                    .when(current.is_some(), |v| {
+                        v.child(
                             div()
+                                .flex_1()
                                 .truncate()
-                                .text_color(rgb(palette.muted))
-                                .child(format!("{}:{}", hit.path.display(), hit.line + 1)),
-                        )
-                        .child(
-                            div()
-                                .bg(rgb(palette.panel))
-                                .p_2()
-                                .whitespace_normal()
-                                .child(highlighted(hit)),
+                                .text_color(muted)
+                                .child(status.clone()),
                         )
                     }),
+            )
+            .when_some(current, |v, hit| {
+                v.child(
+                    div()
+                        .h(px(list_height))
+                        .pl(px(8.))
+                        .pr(px(22.))
+                        .child(self.list(list_height, cx)),
+                )
+                .child(self.preview(hit, body - list_height, cx))
+            })
+            .when(current.is_none(), |v| {
+                v.child(
+                    h_flex()
+                        .h(px(body))
+                        .px_5()
+                        .justify_center()
+                        .text_color(if self.error.is_some() {
+                            rgb(p.error)
+                        } else {
+                            muted
+                        })
+                        .child(div().whitespace_normal().child(status)),
+                )
+            })
+            .child(
+                h_flex()
+                    .h(px(43.))
+                    .px(px(20.))
+                    .gap_3()
+                    .text_color(muted)
+                    .child(t("↑ ↓ Select"))
+                    .child(t("Esc Close"))
+                    .child(div().flex_1())
+                    .child("Enter")
+                    .child(
+                        Button::new("search-open")
+                            .h(px(28.))
+                            .px(px(13.))
+                            .rounded(px(4.))
+                            .when(current.is_some(), |v| v.border_color(outline))
+                            .label(t("Open in Editor"))
+                            .disabled(current.is_none())
+                            .on_click(cx.listener(|s, _, w, cx| s.open(s.selected, w, cx))),
+                    ),
             )
     }
 }
@@ -281,14 +493,18 @@ impl Review {
         self.dismiss_repository_menu(cx);
         let owner = cx.entity().downgrade();
         let panel = cx.new(|cx| {
-            let query =
-                cx.new(|cx| InputState::new(w, cx).placeholder(t("Search working tree on disk")));
+            let query = cx.new(|cx| InputState::new(w, cx));
             let exclude =
                 cx.new(|cx| InputState::new(w, cx).placeholder(t("e.g. generated, *.map")));
             for field in [&query, &exclude] {
-                cx.subscribe(field, |s: &mut Panel, _, event: &InputEvent, cx| {
+                cx.subscribe(field, |s: &mut Panel, field, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
+                        if field == s.exclude {
+                            s.exclude_enabled = !field.read(cx).value().is_empty();
+                        }
                         s.update_query(cx)
+                    } else if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                        cx.notify();
                     }
                 })
                 .detach();
@@ -298,6 +514,7 @@ impl Review {
                 root: self.repo.path.clone(),
                 query,
                 exclude,
+                exclude_enabled: false,
                 token: Cancel::default(),
                 task: Task::ready(()),
                 loading: false,
@@ -313,7 +530,10 @@ impl Review {
             let close = panel.clone();
             dialog
                 .centered(true)
-                .w(px(740.))
+                .w(px(644.))
+                .p_0()
+                .close_button(false)
+                .rounded(px(2.))
                 .child(panel.clone())
                 .on_close(move |_, _, cx| {
                     close.update(cx, |s, _| s.stop());
@@ -430,8 +650,18 @@ mod tests {
         panel.update(cx, |p, cx| {
             p.complete(&old, Ok(Results::default()), cx);
             assert_eq!(p.results.hits.len(), 2);
+            assert_eq!(
+                p.results.hits[0].context,
+                ["one", "", "three", "needle", ""]
+            );
         });
-        cx.simulate_keystrokes("down enter");
+        cx.simulate_keystrokes("down");
+        panel.read_with(cx, |p, _| {
+            let hit = &p.results.hits[p.selected];
+            assert_eq!(hit.line, 3);
+            assert_eq!(hit.context, ["one", "needle", "three", "", ""]);
+        });
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         cx.update(|w, cx| {
             assert!(!w.has_active_dialog(cx));

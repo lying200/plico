@@ -23,6 +23,11 @@ mod wsl;
 
 const ROWS: usize = 500;
 const WIDTH: usize = 240;
+const CONTEXT_LINES: usize = 19;
+const CONTEXT_WIDTH: usize = 96;
+// Up to 500 × 18 × 192 UTF-8 bytes outside the matching snippets.
+const CONTEXT_BYTES: usize = 192;
+pub const COUNT_LIMIT: usize = 10_000;
 const DEPTH: usize = 64;
 const RULE_BYTES: usize = 256 * 1024;
 pub const INVALID_INPUT: &str = "Search text and exclusions must each fit on one line (512 bytes)";
@@ -40,6 +45,10 @@ pub struct Hit {
     pub line: usize,
     pub text: String,
     pub matched: std::ops::Range<usize>,
+    pub occurrences: usize,
+    /// Snapshot from the same scan, with an empty slot for the highlighted snippet.
+    pub context: Vec<String>,
+    pub context_start: usize,
 }
 #[derive(Default, Debug)]
 pub struct Results {
@@ -259,11 +268,17 @@ impl<F: Fn(&Path)> Scan<'_, F> {
             return Ok(());
         };
         let relative = path.strip_prefix(self.root).unwrap();
-        for (line, s) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let text = text.trim_start_matches('\u{feff}');
+        let mut offset = 0;
+        for (line, raw) in text.split_inclusive('\n').enumerate() {
+            let begin = offset;
+            offset += raw.len();
+            let s = raw.trim_end_matches(['\n', '\r']);
             if self.cancel.cancelled() {
                 break;
             }
-            let Some(found) = self.pattern.find(s) else {
+            let mut matches = self.pattern.find_iter(s);
+            let Some(found) = matches.next() else {
                 continue;
             };
             if self.results.hits.len() == ROWS {
@@ -280,13 +295,50 @@ impl<F: Fn(&Path)> Scan<'_, F> {
                 .char_indices()
                 .nth(WIDTH)
                 .map_or(snippet.len(), |(i, _)| i);
+            let (context_start, context) = context(text, line, begin, offset, raw.ends_with('\n'));
             self.results.hits.push(Hit {
                 path: relative.to_owned(),
                 line,
                 text: snippet[..end].to_owned(),
                 matched: found.start() - start..(found.end() - start).min(end),
+                occurrences: 1 + matches.take(COUNT_LIMIT).count(),
+                context_start,
+                context,
             });
         }
         Ok(())
     }
+}
+
+fn context(
+    text: &str,
+    line: usize,
+    begin: usize,
+    offset: usize,
+    terminated: bool,
+) -> (usize, Vec<String>) {
+    let clip = |s: &str| {
+        s[..s.floor_char_boundary(CONTEXT_BYTES)]
+            .trim_end_matches('\r')
+            .chars()
+            .take(CONTEXT_WIDTH)
+            .collect::<String>()
+    };
+    let mut rows = text[..begin]
+        .rsplit_terminator('\n')
+        .take(CONTEXT_LINES / 2)
+        .map(clip)
+        .collect::<Vec<_>>();
+    rows.reverse();
+    let first = line - rows.len();
+    rows.push(String::new());
+    if terminated {
+        rows.extend(
+            text[offset..]
+                .split('\n')
+                .take(CONTEXT_LINES - rows.len())
+                .map(clip),
+        );
+    }
+    (first, rows)
 }

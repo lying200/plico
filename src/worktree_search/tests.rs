@@ -138,10 +138,28 @@ fn bounds_binary_long_lines_and_dense_matches() {
     assert_eq!(r.hits.len(), 2);
     assert_eq!(r.hits[0].text.chars().count(), WIDTH);
     assert_eq!(&r.hits[0].text[r.hits[0].matched.clone()], "a.b");
+    assert_eq!(r.hits[0].context, ["axb", "", "a.b a.b"]);
+    assert_eq!(r.hits[1].occurrences, 2);
+    assert_eq!(r.hits[1].context[1], "中".repeat(CONTEXT_BYTES / 3));
     f.write("source", "a.b\n".repeat(ROWS + 1));
     let r = search(&f.0, "a.b", "", &Cancel::default()).unwrap();
     assert_eq!(r.hits.len(), ROWS);
     assert!(r.truncated);
+    assert!(r.hits.iter().all(|hit| hit.context.len() <= CONTEXT_LINES));
+    assert_eq!(r.hits[100].context_start, 100 - CONTEXT_LINES / 2);
+}
+
+#[test]
+fn preview_stays_with_the_hit_across_empty_lines_and_file_changes() {
+    let f = Fixture::new();
+    f.write("a", "top\r\n\r\nfind\r\nend\r\n");
+    let results = search(&f.0, "find", "", &Cancel::default()).unwrap();
+    f.write("a", "changed");
+    let hit = &results.hits[0];
+    assert_eq!(hit.line, 2);
+    assert_eq!(hit.context_start, 0);
+    assert_eq!(hit.context, ["top", "", "", "end", ""]);
+    assert_eq!(hit.text, "find");
 }
 
 #[test]

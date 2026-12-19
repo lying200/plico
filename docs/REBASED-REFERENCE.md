@@ -15827,8 +15827,8 @@ Git 元数据与项目忽略项。WSL 本地扫描独立于 Git 会话。暂不�
 依次记录 Log、空框、4 个匹配、排除 *.txt 后无结果、排除 generated 剩 3 行、下移、
 回车打开 src/file.txt 第 3 行。pl-click.png 单击中文路径，pl-escape.png 关闭后保留文件页。
 pl-wsl{,-exclude,-open}.png 同样 4→3，深层另有 4096 个被排除文件。pl-cap.png 为另加
-501 行后显示上限 500，pl-error.png 为超长查询。右上排除直接输入逗号分隔的目录或
-glob，列表左列行号、按文件连续显示并在组首标路径，底部仅预览选中片段。磁盘与草稿
+501 行后显示上限 500，pl-error.png 为超长查询。首版右上排除直接输入逗号分隔的目录或
+glob，列表左列行号、按文件连续显示，底部仅预览选中片段。磁盘与草稿
 行号可能不同，打开复用草稿。单次后台扫描，UTF-8、5 MiB/文件、片段 240 字符、深度
 64。WSL 仅共用 UNC 解析，独立 Python 3 和 rg --files，缺工具报错，无 UNC 遍历回退。
 已核对结构与操作，未验证真键盘、滚动、不同 DPI、可见窗口与像素级一致性。
@@ -15838,3 +15838,24 @@ Windows 10/1166/7 ms，WSL 388/991/370 ms（含进程与解析，不含 UI，回
 
 同一实机掩码对照下，空排除框明确标注示例。artifacts/search/hint-{zh-CN,en}/
 下 empty.png、active.png、cleared.png 验证输入 generated 再清空，结果 4→3→4。
+
+同版补验（布局调整前），独立桌面 PlicoTest60f370e438254fbfa31561700fc420a8、
+PID 40452，plico-search-layout-a1b1 重建相同七文件仓库。artifacts/search/layout-
+{entry,empty,results,selected,cleared}.png 为入口、空查询、FindMe42、单击 src 与点清空。
+150% 下 644×867 逻辑像素，顶栏并列标题/统计/过滤，搜索框下是范围，列表行高 24，
+右侧路径和行号，空查询居中提示；单击改变下部文件名、父目录、行号和上下文。
+同 commit 的 find/impl/FindPopupHeader.kt、find/SearchTextArea.java、FindPopupPanel.java
+确认掩码开关、非空才显示清除、竖向 .33 分隔、选中后延迟更新预览和底部快捷键。
+platform/usageView-impl/src/com/intellij/usages/impl/UsagePreviewPanel.kt 创建预览编辑器、
+高亮并随面板释放。Plico 映射到工作树搜索视图与扫描结果，限制随结果返回的上下文，
+不再单独读文件；保留需求指定的单击打开，方向键切换预览，底部操作直接打开文件。
+
+调整后同仓库、同缩放英文深色，artifacts/search/visual-aligned-en/{empty,results,selected}-popup.png
+分别对照以上三态。Plico 966×1299，参考 966×1300。两次下移选中 src 第 3 行，行尾路径、
+单层焦点框、33 像素预览行高及上下文已核对。按排除规则显示 4 项而非 7 项，字体、
+控件和图标仍有差别。同级 visual-pointer-en/{active,unchecked,clear}-popup.png 和 open.png
+验证勾选并输入 generated、取消勾选、清空搜索、点按钮跳行；visual-compact-final/{selected,later}.png
+为 1175×709 浅色中文窗口，另加文件命中第 129 行，预览可见 127–131 行。
+visual-aligned-wsl/{selected,dense}-popup.png 验证选中 src 和截断。每条最多 19 行，
+命中行复用片段，另 18 行各限 96 字符、192 字节，500 条前后文至多 1,728,000 字节
+（仅 UTF-8 内容），WSL 单次读回上限 8 MiB。

@@ -41,14 +41,26 @@ pub(super) fn search(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut process = ProcessTree::spawn(&mut command).map_err(|e| e.to_string())?;
-    let input = serde_json::to_string(&(path, query, masks, FILE_LIMIT, WIDTH, ROWS, DEPTH))
-        .map_err(|e| e.to_string())?;
+    let input = serde_json::to_string(&(
+        path,
+        query,
+        masks,
+        FILE_LIMIT,
+        WIDTH,
+        ROWS,
+        DEPTH,
+        CONTEXT_LINES,
+        CONTEXT_WIDTH,
+        CONTEXT_BYTES,
+        COUNT_LIMIT,
+    ))
+    .map_err(|e| e.to_string())?;
     let mut writer = process.child.stdin.take().unwrap();
     let reader = process.child.stdout.take().unwrap();
     let worker = std::thread::spawn(move || -> io::Result<_> {
         writeln!(writer, "{input}")?;
         let mut bytes = Vec::new();
-        reader.take(4 * 1024 * 1024).read_to_end(&mut bytes)?;
+        reader.take(8 * 1024 * 1024).read_to_end(&mut bytes)?;
         Ok(bytes)
     });
     let start = Instant::now();
@@ -74,7 +86,16 @@ pub(super) fn search(
     decode(&output)
 }
 
-type Row = (String, usize, String, usize, usize);
+type Row = (
+    String,
+    usize,
+    String,
+    usize,
+    usize,
+    usize,
+    usize,
+    Vec<String>,
+);
 fn decode(output: &[u8]) -> Result<Results, String> {
     let (rows, skipped): (Vec<Row>, usize) =
         serde_json::from_slice(output).map_err(|e| e.to_string())?;
@@ -83,7 +104,9 @@ fn decode(output: &[u8]) -> Result<Results, String> {
         skipped,
         ..Default::default()
     };
-    for (name, line, text, start, end) in rows.into_iter().take(ROWS) {
+    for (name, line, text, start, end, occurrences, context_start, context) in
+        rows.into_iter().take(ROWS)
+    {
         if name.contains(['\\', ':', '\0'])
             || name
                 .split('/')
@@ -92,6 +115,14 @@ fn decode(output: &[u8]) -> Result<Results, String> {
             || end > WIDTH
             || end > text.chars().count()
             || text.chars().count() > WIDTH
+            || !(1..=COUNT_LIMIT + 1).contains(&occurrences)
+            || context_start > line
+            || line - context_start >= context.len()
+            || !context[line - context_start].is_empty()
+            || context.len() > CONTEXT_LINES
+            || context
+                .iter()
+                .any(|row| row.len() > CONTEXT_BYTES || row.chars().count() > CONTEXT_WIDTH)
         {
             return Err("Invalid WSL search result".into());
         }
@@ -101,6 +132,9 @@ fn decode(output: &[u8]) -> Result<Results, String> {
             line,
             matched: byte(start)..byte(end),
             text,
+            occurrences,
+            context_start,
+            context,
         });
     }
     Ok(results)
@@ -112,7 +146,9 @@ mod tests {
 
     #[test]
     fn validates_linux_paths_and_converts_snippet_offsets() {
-        let result = decode(r#"[[["中文 目录/file",2,"词 abc",2,5]],0]"#.as_bytes()).unwrap();
+        let result =
+            decode(r#"[[["中文 目录/file",2,"词 abc",2,5,1,1,["one","","three"]]],0]"#.as_bytes())
+                .unwrap();
         let hit = &result.hits[0];
         assert_eq!(&hit.text[hit.matched.clone()], "abc");
         for name in [
@@ -123,7 +159,7 @@ mod tests {
             "a./b",
             ".git/index",
         ] {
-            let data = serde_json::to_vec(&(vec![(name, 0, "x", 0, 1)], 0)).unwrap();
+            let data = serde_json::to_vec(&(vec![(name, 0, "x", 0, 1, 1, 0, [""])], 0)).unwrap();
             assert!(decode(&data).is_err());
         }
     }

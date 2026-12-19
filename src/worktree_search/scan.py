@@ -1,5 +1,6 @@
 """One request per WSL process. Only bounded matching snippets leave Linux."""
 import json
+import itertools
 import os
 import re
 import select
@@ -8,7 +9,7 @@ import subprocess
 import sys
 import time
 
-root, query, masks, limit, width, rows, depth = json.loads(sys.stdin.buffer.readline())
+root, query, masks, limit, width, rows, depth, lines, columns, byte_limit, count_limit = json.loads(sys.stdin.buffer.readline())
 os.chdir(root)
 pattern = re.compile(re.escape(query), re.IGNORECASE)
 cmd = ["rg", "--no-config", "--files", "--hidden", "--null", "--no-follow",
@@ -19,6 +20,26 @@ cmd.append(".")
 skipped = 0
 hits = []
 deadline = time.monotonic() + 30
+
+
+def context(text, begin, end):
+    def clip(start, stop):
+        row = text[start:min(stop, start + columns)].rstrip("\r")
+        return row.encode("utf-8")[:byte_limit].decode("utf-8", "ignore")
+
+    before = []
+    while begin and len(before) < lines // 2:
+        start = text.rfind("\n", 0, begin - 1) + 1
+        before.append(clip(start, begin - 1))
+        begin = start
+    result = before[::-1] + [""]
+    while end < len(text) and len(result) < lines:
+        start = end + 1
+        end = text.find("\n", start)
+        if end < 0:
+            end = len(text)
+        result.append(clip(start, end))
+    return len(before), result
 
 
 def paths(pipe):
@@ -75,8 +96,11 @@ with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as 
                     end = len(text)
                 start = max(offset, begin, match.start() - 40)
                 snippet = text[start:min(start + width, end)].rstrip("\r")
+                above, preview = context(text, max(offset, begin), end)
+                rest = pattern.finditer(text, match.end(), end)
+                count = 1 + sum(1 for _ in itertools.islice(rest, count_limit))
                 hits.append([path, line, snippet, match.start() - start,
-                             min(match.end() - start, len(snippet))])
+                             min(match.end() - start, len(snippet)), count, line - above, preview])
                 if len(hits) > rows:
                     break
                 offset = end + 1

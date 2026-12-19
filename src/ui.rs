@@ -37,6 +37,7 @@ mod project_merge;
 mod project_navigation;
 pub(crate) mod project_roots;
 mod push_remote;
+mod quick_file;
 mod reference_checkout;
 mod reflog;
 mod remote;
@@ -130,6 +131,7 @@ struct NavigationNotice {
 }
 
 pub struct Review {
+    shift_taps: quick_file::Taps,
     search_panel: Option<WeakEntity<worktree_search::Panel>>,
     reword_gate: Option<Entity<reword::Gate>>,
     updates: auto_refresh::AutoRefresh,
@@ -451,6 +453,7 @@ impl Review {
             log_files_options: layout_preferences::load_log_files_options(),
             file_preview: layout_preferences::load_file_preview(),
             settings_open: false,
+            shift_taps: Default::default(),
             search_panel: None,
             settings_session: 0,
             settings_draft: None,
@@ -529,7 +532,9 @@ impl Review {
             crate::project_view::SaveFile,
             Some("Review"),
         )]);
+        this.observe_shift_interruptions(window, cx);
         cx.observe_window_activation(window, |s, window, cx| {
+            s.shift_taps = Default::default();
             if !window.is_window_active() {
                 drop(s.documents.save_all(cx));
             }
@@ -798,7 +803,10 @@ impl Render for Review {
             .bg(rgb(crate::ui_theme::palette(cx).shell))
             .track_focus(&self.focus)
             .key_context("Review")
+            .on_modifiers_changed(cx.listener(Self::shift_changed))
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.shift_taps = Default::default()))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                s.shift_taps = Default::default();
                 if event.keystroke.key == "escape" && s.cancel_tool_drag(w, cx) { cx.stop_propagation(); }
             }))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.open(w, cx)))

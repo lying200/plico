@@ -1,4 +1,4 @@
-"""One request per WSL process. Only bounded matching snippets leave Linux."""
+"""One request per WSL process. Return bounded snippets or stream names only."""
 import json
 import itertools
 import os
@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-root, query, masks, limit, width, rows, depth, lines, columns, byte_limit, count_limit = json.loads(sys.stdin.buffer.readline())
+root, query, masks, limit, width, rows, depth, lines, columns, byte_limit, count_limit, names_only = json.loads(sys.stdin.buffer.readline())
 os.chdir(root)
 pattern = re.compile(re.escape(query), re.IGNORECASE)
 cmd = ["rg", "--no-config", "--files", "--hidden", "--null", "--no-follow",
@@ -73,6 +73,9 @@ with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as 
                 meta = os.stat(path, follow_symlinks=False)
                 if not stat.S_ISREG(meta.st_mode) or meta.st_size > limit:
                     continue
+                if names_only:
+                    sys.stdout.buffer.write(path.encode("utf-8") + b"\0")
+                    continue
                 with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
                     data = stream.read(limit + 1)
                 if len(data) > limit or b"\0" in data:
@@ -113,4 +116,7 @@ with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as 
     finally:
         if proc.poll() is None:
             proc.kill()
-print(json.dumps([hits, skipped], ensure_ascii=False))
+if names_only:
+    sys.stdout.buffer.write(b"\0" + str(skipped).encode("ascii"))
+else:
+    print(json.dumps([hits, skipped], ensure_ascii=False))

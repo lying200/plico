@@ -16,6 +16,9 @@ use std::{
     time::Duration,
 };
 
+mod humps;
+mod names;
+pub use names::{FileMatch, NAME_LIMIT};
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
@@ -53,6 +56,8 @@ pub struct Hit {
 #[derive(Default, Debug)]
 pub struct Results {
     pub hits: Vec<Hit>,
+    pub files: Vec<FileMatch>,
+    pub line: Option<usize>,
     pub truncated: bool,
     pub skipped: usize,
 }
@@ -69,6 +74,15 @@ pub fn search(root: &Path, query: &str, exclude: &str, cancel: &Cancel) -> Resul
     run(root, query, exclude, cancel, |_| {})
 }
 
+pub fn find_files(
+    root: &Path,
+    query: &str,
+    active: Option<&Path>,
+    cancel: &Cancel,
+) -> Result<Results, String> {
+    scan(root, query, Scope::Files(active), cancel, |_| {})
+}
+
 fn run(
     root: &Path,
     query: &str,
@@ -76,6 +90,30 @@ fn run(
     cancel: &Cancel,
     visit: impl Fn(&Path),
 ) -> Result<Results, String> {
+    scan(root, query, Scope::Text(exclude), cancel, visit)
+}
+
+enum Scope<'a> {
+    Text(&'a str),
+    Files(Option<&'a Path>),
+}
+
+enum Target {
+    Text(Regex),
+    Files(names::Matcher),
+}
+
+fn scan(
+    root: &Path,
+    query: &str,
+    scope: Scope<'_>,
+    cancel: &Cancel,
+    visit: impl Fn(&Path),
+) -> Result<Results, String> {
+    let exclude = match scope {
+        Scope::Text(s) => s,
+        Scope::Files(_) => "",
+    };
     check(cancel)?;
     if query.is_empty() {
         return Ok(Results::default());
@@ -98,10 +136,26 @@ fn run(
         }
     };
     check(cancel)?;
-    let pattern = RegexBuilder::new(&regex::escape(query))
-        .case_insensitive(true)
-        .build()
-        .map_err(|e| e.to_string())?;
+    let target = match scope {
+        Scope::Text(_) => Target::Text(
+            RegexBuilder::new(&regex::escape(query))
+                .case_insensitive(true)
+                .build()
+                .map_err(|e| e.to_string())?,
+        ),
+        Scope::Files(active) => {
+            let Some(mut names) = names::Matcher::new(query) else {
+                return Ok(Results::default());
+            };
+            names.active = active.map(Path::to_owned);
+            names.project = root
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            Target::Files(names)
+        }
+    };
     let mut builder = OverrideBuilder::new(root);
     #[cfg(windows)]
     let mut masks = vec!["!.git".to_owned(), "!node_modules/".to_owned()];
@@ -120,7 +174,7 @@ fn run(
     #[cfg(windows)]
     {
         if let Some((distro, path)) = crate::git::wsl_location(root) {
-            return wsl::search(&distro, &path, query, &masks, cancel);
+            return wsl::search(&distro, &path, query, &masks, cancel, target);
         }
         let unc = root
             .to_string_lossy()
@@ -137,7 +191,7 @@ fn run(
     let mut scan = Scan {
         root,
         cancel,
-        pattern,
+        target,
         exclude: builder.build().map_err(|e| e.to_string())?,
         rules: vec![],
         results: Results::default(),
@@ -156,13 +210,16 @@ fn run(
     }
     scan.walk(root, 0)?;
     check(cancel)?;
+    if let Target::Files(names) = scan.target {
+        return Ok(names.finish(scan.results.skipped));
+    }
     Ok(scan.results)
 }
 
 struct Scan<'a, F> {
     root: &'a Path,
     cancel: &'a Cancel,
-    pattern: Regex,
+    target: Target,
     exclude: Override,
     rules: Vec<Gitignore>,
     results: Results,
@@ -257,6 +314,14 @@ impl<F: Fn(&Path)> Scan<'_, F> {
         Ok(())
     }
     fn file(&mut self, path: &Path) -> io::Result<()> {
+        let relative = path.strip_prefix(self.root).unwrap();
+        let pattern = match &mut self.target {
+            Target::Files(names) => {
+                names.consider(relative);
+                return Ok(());
+            }
+            Target::Text(pattern) => pattern,
+        };
         let mut data = Vec::new();
         fs::File::open(path)?
             .take(FILE_LIMIT as u64 + 1)
@@ -267,7 +332,6 @@ impl<F: Fn(&Path)> Scan<'_, F> {
         let Ok(text) = std::str::from_utf8(&data) else {
             return Ok(());
         };
-        let relative = path.strip_prefix(self.root).unwrap();
         let text = text.trim_start_matches('\u{feff}');
         let mut offset = 0;
         for (line, raw) in text.split_inclusive('\n').enumerate() {
@@ -277,7 +341,7 @@ impl<F: Fn(&Path)> Scan<'_, F> {
             if self.cancel.cancelled() {
                 break;
             }
-            let mut matches = self.pattern.find_iter(s);
+            let mut matches = pattern.find_iter(s);
             let Some(found) = matches.next() else {
                 continue;
             };

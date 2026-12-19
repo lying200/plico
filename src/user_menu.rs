@@ -55,6 +55,9 @@ impl Drop for UserMenu {
     }
 }
 impl UserMenu {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
     pub fn new(repo: Repository, cx: &mut Context<Self>) -> Self {
         cx.bind_keys([
             KeyBinding::new("up", PreviousUserItem, Some("UserFilterMenu")),

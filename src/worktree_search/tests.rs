@@ -211,3 +211,208 @@ fn linked_directories_are_not_visited() {
         .or_else(|_| fs::remove_file(link))
         .unwrap();
 }
+
+#[test]
+fn file_names_share_pruning_and_never_search_body_text() {
+    let f = Fixture::new();
+    for path in [
+        "src/QuickDemo.rs",
+        "tests/QuickDemo.rs",
+        "node_modules_extra/QuickDemo.rs",
+        "lib/x/node_modules/QuickDemo.rs",
+        "node_modules/QuickDemo.rs",
+        "lib/ignored/QuickDemo.rs",
+        ".git/QuickDemo.rs",
+    ] {
+        f.write(path, b"\0invalid utf8\xff");
+    }
+    f.write("lib/.gitignore", "ignored/\n");
+    f.write("中文 目录/示例 文件.txt", "QuickDemo");
+    let seen = RefCell::new(vec![]);
+    let result = scan(
+        &f.0,
+        "quickDemo",
+        Scope::Files(None),
+        &Cancel::default(),
+        |p| seen.borrow_mut().push(p.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(result.files.len(), 3);
+    assert!(result.hits.is_empty());
+    assert!(
+        seen.borrow()
+            .iter()
+            .all(|p| !p.components().any(|c| matches!(
+                c.as_os_str().to_str(),
+                Some("node_modules" | ".git" | "ignored")
+            )))
+    );
+    let result = find_files(&f.0, r"sr\QD.rs:3", None, &Cancel::default()).unwrap();
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(result.files[0].path, Path::new("src/QuickDemo.rs"));
+    assert_eq!(result.line, Some(2));
+    assert_eq!(result.files[0].highlights, [0..1, 5..6, 9..12]);
+    assert_eq!(result.files[0].parent_highlights.len(), 1);
+    assert_eq!(result.files[0].parent_highlights[0], 0..2);
+    let result = find_files(&f.0, "中文/示例 文件:1", None, &Cancel::default()).unwrap();
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(result.files[0].highlights[0], 0.."示例 文件".len());
+    assert_eq!(result.files[0].parent_highlights[0], 0.."中文".len());
+    assert_eq!(result.line, Some(0));
+    for q in ["", "  ", ":42", "QuickDemo:x"] {
+        assert!(
+            find_files(&f.0, q, None, &Cancel::default())
+                .unwrap()
+                .files
+                .is_empty()
+        );
+    }
+    let token = Cancel::default();
+    assert!(scan(&f.0, "Q", Scope::Files(None), &token, |_| token.cancel()).is_err());
+    assert!(find_files(&f.0, &"a".repeat(513), None, &Cancel::default()).is_err());
+}
+
+#[test]
+fn file_name_limit_retains_late_exact_and_prefix_matches() {
+    let mut names = names::Matcher::new("demo").unwrap();
+    for n in 0..NAME_LIMIT + 1 {
+        names.consider(Path::new(&format!("a/{n}-Demo.txt")));
+    }
+    names.consider(Path::new("b/demo.rs"));
+    names.consider(Path::new("c/demo"));
+    let found = names.finish(0);
+    assert!(found.truncated);
+    assert_eq!(found.files.len(), NAME_LIMIT);
+    assert_eq!(found.files[0].path, Path::new("c/demo"));
+    assert_eq!(found.files[1].path, Path::new("b/demo.rs"));
+}
+
+fn ordered(query: &str, paths: &[&str]) -> Vec<String> {
+    let Some(mut names) = names::Matcher::new(query) else {
+        return vec![];
+    };
+    names.project = "plico-quick-cases-a1b1".into();
+    for path in paths.iter().rev() {
+        names.consider(Path::new(path));
+    }
+    names
+        .finish(0)
+        .files
+        .into_iter()
+        .map(|f| f.path.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn goto_file_directory_groups_and_name_order() {
+    let paths = [
+        "src/QuickDemo.rs",
+        "module/src/QuickDemo.rs",
+        "src/Quick3Demo.rs",
+        "src/QuickDemoTest.rs",
+        "src/quick-demo.rs",
+        "src/MyQuickDemo.rs",
+        "SourceRoot/pkg-a/QuickDemo.rs",
+    ];
+    for query in ["sr/QD.rs", r"sr\QD.rs"] {
+        assert_eq!(ordered(query, &paths), paths);
+    }
+    assert_eq!(
+        ordered("srcQD", &paths),
+        [paths[0], paths[1], paths[3], paths[5], paths[2], paths[4]]
+    );
+    assert_eq!(ordered("SR/QuDe", &paths)[0], paths[6]);
+    let mut names = names::Matcher::new("SR/QuDe").unwrap();
+    names.consider(Path::new(paths[6]));
+    assert_eq!(names.finish(0).files[0].parent_highlights, [0..1, 6..7]);
+    assert_eq!(ordered("so/p/QuDe", &paths), [paths[6]]);
+    for query in ["src//QuickDemo.rs", "qkdm", "sr QD"] {
+        assert!(ordered(query, &paths).is_empty(), "{query}");
+    }
+    let variants = ["src/quickDemos.ts", "src/QuickDemo.rs", "src/quick-demo.rs"];
+    assert_eq!(ordered("qd", &variants), variants);
+    assert_eq!(ordered("QD", &variants)[0], variants[1]);
+    // GotoFileCellRenderer includes the content root as a directory.
+    assert_eq!(ordered("QD", &["lib/a.b/a-b.c.d"]), ["lib/a.b/a-b.c.d"]);
+    let paths = ["foo/index.html", "bar/foo/index.html", "foo/bar/index.html"];
+    assert_eq!(ordered("./foo/in", &paths), paths);
+    assert_eq!(ordered("fbindex", &paths), [paths[2]]);
+    assert_eq!(
+        ordered("foo/goo/file", &["foo/bar/goo/file.txt"]),
+        ["foo/bar/goo/file.txt"]
+    );
+}
+
+#[test]
+fn goto_file_word_boundaries_and_punctuation() {
+    let paths = [
+        "foo-bar.component.ts",
+        "foo_bar.component.ts",
+        "ooFooBar.ts",
+        "foobar.ts",
+    ];
+    assert_eq!(ordered("fb", &paths), paths[..3]);
+    assert_eq!(ordered("foo b", &paths), paths[..3]);
+    assert_eq!(ordered("fbc", &paths), paths[..2]);
+    assert_eq!(ordered("foo-bar.c.ts", &paths), paths[..1]);
+    assert!(ordered("foo.bar", &paths).is_empty());
+    let paths = ["示例 文件.txt", "示例文件.md"];
+    assert_eq!(ordered("示例 文件", &paths), paths);
+    assert_eq!(ordered("示文", &paths), [paths[1], paths[0]]);
+    // ChooseByNameTest and NameUtilMatchingTest
+    assert_eq!(
+        ordered("SA", &["sache.txt", "ServiceAccessor.java"])[0],
+        "ServiceAccessor.java"
+    );
+    for (query, name, expected) in [
+        ("HP3T", "HTMLParser3Test.java", true),
+        ("BLWN", "base-layout-without-navigation.xhtml", true),
+        ("ja.js", "jquery.autocomplete.js", false),
+        ("j.js", "jquery.autocomplete.js", true),
+        ("012", "001122", false),
+        ("012", "0a1_22", true),
+        ("*.rs", "QuickDemo.rs", true),
+    ] {
+        assert_eq!(
+            !ordered(query, &[name]).is_empty(),
+            expected,
+            "{query} in {name}"
+        );
+    }
+}
+
+#[test]
+fn file_location_and_active_document_proximity() {
+    let f = Fixture::new();
+    for path in ["src/Demo.rs", "tests/Demo.rs", "tests/Demo.md"] {
+        f.write(path, "demo");
+    }
+    for (suffix, line) in [
+        (":", None),
+        (":0", None),
+        (":999999999999999999999", None),
+        (":0003", Some(2)),
+        (": 2", Some(1)),
+        (":2:1", Some(1)),
+    ] {
+        let found = find_files(
+            &f.0,
+            &format!("Demo{suffix}"),
+            Some(Path::new("tests/Demo.rs")),
+            &Cancel::default(),
+        )
+        .unwrap();
+        assert_eq!(found.line, line);
+        assert_eq!(found.files[0].path, Path::new("tests/Demo.rs"));
+        assert_eq!(found.files[1].path, Path::new("tests/Demo.md"));
+        assert_eq!(found.files[2].path, Path::new("src/Demo.rs"));
+    }
+    for query in ["Demo.rs:x", "Demo.rs:2x"] {
+        assert!(
+            find_files(&f.0, query, None, &Cancel::default())
+                .unwrap()
+                .files
+                .is_empty()
+        );
+    }
+}

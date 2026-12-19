@@ -2,7 +2,7 @@
 use super::*;
 use crate::process_tree::ProcessTree;
 use std::{
-    io::Write,
+    io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
     time::Instant,
 };
@@ -13,6 +13,7 @@ pub(super) fn search(
     query: &str,
     masks: &[String],
     cancel: &Cancel,
+    target: Target,
 ) -> Result<Results, String> {
     let system =
         PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?).join("System32");
@@ -53,15 +54,22 @@ pub(super) fn search(
         CONTEXT_WIDTH,
         CONTEXT_BYTES,
         COUNT_LIMIT,
+        matches!(target, Target::Files(_)),
     ))
     .map_err(|e| e.to_string())?;
     let mut writer = process.child.stdin.take().unwrap();
     let reader = process.child.stdout.take().unwrap();
-    let worker = std::thread::spawn(move || -> io::Result<_> {
-        writeln!(writer, "{input}")?;
+    let worker = std::thread::spawn(move || -> Result<Results, String> {
+        writeln!(writer, "{input}").map_err(|e| e.to_string())?;
+        if let Target::Files(matcher) = target {
+            return read_names(BufReader::new(reader), matcher);
+        }
         let mut bytes = Vec::new();
-        reader.take(8 * 1024 * 1024).read_to_end(&mut bytes)?;
-        Ok(bytes)
+        reader
+            .take(8 * 1024 * 1024)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        decode(&bytes)
     });
     let start = Instant::now();
     let status = loop {
@@ -79,13 +87,44 @@ pub(super) fn search(
     if !status.success() {
         return Err(WSL_FAILED.into());
     }
-    let output = worker
-        .join()
-        .map_err(|_| "WSL reader failed")?
-        .map_err(|e| e.to_string())?;
-    decode(&output)
+    worker.join().map_err(|_| "WSL reader failed")?
 }
 
+fn invalid_path(name: &str) -> bool {
+    name.contains(['\\', ':', '\0'])
+        || name
+            .split('/')
+            .any(|p| p.is_empty() || p.ends_with(['.', ' ']) || p.eq_ignore_ascii_case(".git"))
+}
+
+// Linux enumerates and stats locally. Read NUL-delimited names in batches without
+// storing a full directory listing. A final empty record precedes the skip count.
+fn read_names(mut pipe: impl BufRead, mut matcher: names::Matcher) -> Result<Results, String> {
+    let mut row = Vec::new();
+    loop {
+        row.clear();
+        (&mut pipe)
+            .take(4097)
+            .read_until(0, &mut row)
+            .map_err(|e| e.to_string())?;
+        if row.pop() != Some(0) {
+            return Err(WSL_FAILED.into());
+        }
+        if row.is_empty() {
+            break;
+        }
+        let name = std::str::from_utf8(&row).map_err(|_| WSL_FAILED)?;
+        if invalid_path(name) {
+            return Err(WSL_FAILED.into());
+        }
+        matcher.consider(Path::new(name));
+    }
+    let mut count = String::new();
+    pipe.take(32)
+        .read_to_string(&mut count)
+        .map_err(|e| e.to_string())?;
+    Ok(matcher.finish(count.trim().parse().map_err(|_| WSL_FAILED)?))
+}
 type Row = (
     String,
     usize,
@@ -107,10 +146,7 @@ fn decode(output: &[u8]) -> Result<Results, String> {
     for (name, line, text, start, end, occurrences, context_start, context) in
         rows.into_iter().take(ROWS)
     {
-        if name.contains(['\\', ':', '\0'])
-            || name
-                .split('/')
-                .any(|p| p.is_empty() || p.ends_with(['.', ' ']) || p.eq_ignore_ascii_case(".git"))
+        if invalid_path(&name)
             || end < start
             || end > WIDTH
             || end > text.chars().count()
@@ -143,6 +179,17 @@ fn decode(output: &[u8]) -> Result<Results, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn name_stream_rejects_unsafe_or_incomplete_responses() {
+        let read = |bytes: &[u8]| read_names(bytes, names::Matcher::new("demo:2").unwrap());
+        let found = read("中文/demo.rs\0src/demo\0\x002".as_bytes()).unwrap();
+        assert_eq!(found.skipped, 2);
+        assert_eq!(found.line, Some(1));
+        assert_eq!(found.files[0].path, Path::new("src/demo"));
+        for malformed in ["../demo\0\x000", "x/.git/demo\0\x000", "demo\0", "demo"] {
+            assert!(read(malformed.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn validates_linux_paths_and_converts_snippet_offsets() {

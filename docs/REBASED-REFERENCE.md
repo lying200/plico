@@ -1,5 +1,68 @@
 # Rebased 源码对照入口
 
+## 双 Shift 定位文件（2026-12-19）
+
+实施前核对 Windows Rebased 1.1.20 (262.10968.SNAPSHOT)，独立配置和桌面
+PlicoTestfd4d2e8f7d9b4c5abecc2f2cf19761da、PID 29844。临时 plico-quick-a1b1 的
+main 一次提交（src、tests、lib/.gitignore），同名文件另有未跟踪、忽略及依赖目录，
+本地 bare remote。artifacts/search/quick/rb-*.png，150% 缩放，Swing 队列派发按键。
+entry 为入口，shift 为两次 Shift 按下释放打开 All，Tab 两次到 Files（empty）。
+焦点在搜索框，空框 700×87 逻辑像素，输入 QuickDemo 展至 700×600（results）。
+首行蓝底，选中项金色高亮，文件图标和名称后跟灰色父目录，右侧项目名，底栏完整路径。
+下移保留输入焦点并更新底栏（selected）。none 无命中会扩大范围并提示正文搜索。
+line 输入 src/QuickDemo.rs:3，Enter 关闭并聚焦第 3 行（open）。补验经 GotoFile
+重开，unicode 单击打开中文空格文件（click），向测试弹窗单独发送 Win32 Esc 后焦点
+回到项目树（escape）。Swing 重复派发双 Shift 和 Esc 未稳定复现，未用真实系统键盘。
+
+上游 ce76b45f93425c39f2a211f1174e6679c9ece0aa（与安装构建号分开记录），
+platform/platform-impl 的 ModifierKeyDoubleClickHandler.kt 检查修饰键、按放顺序和
+300 ms 间隔；platform/lang-impl 的 SearchEverywhereAction.java、GotoFileAction.java
+分别进入 All 和 Files，GotoFileItemProvider.java 处理路径和模糊匹配，
+AbstractGotoSEContributor.kt 分离行列。实际焦点类对应 platform/searchEverywhere/frontend/src
+下 ui/SePopupContentPane.kt（输入焦点、方向键、单击、Esc、空态）、tabs/files/
+SeTargetItemPresentationRenderer.kt（图标、分段高亮、截断）和 vm/SeTabVm.kt（撤销旧查询）。
+Plico 在 ui/quick_file 与 worktree_search 中直接实现项目 Files，复用剪枝、文件页及跳行。
+只跳行，不扩展到外部范围、历史、分屏或其他标签，省去相应控件与 Git 着色查询。
+
+算法修订前用同版独立桌面 PlicoTesta6f4a6ca4e73428b97d6abee4856bc9f 的
+plico-quick-cases-a1b1（main，24 文件）经 GotoFile 核对 43 个查询，见 quick/compare/
+rb-case{1…43}.png。7/8 正反斜杠等价，10 双斜杠无命中，11 srcQD 可跨目录，
+14 SR/QuDe 首项 SourceRoot/pkg-a，15 qkdm 无命中，19 fb 命中 foo-bar 而非 foobar，
+26/27 空格和汉字词首，31–38 冒号及数字（zeroesopen 跳第 3 行，zeroopen 保持）。
+同一 checkout 的 platform/searchEverywhere 中 SeFilesTabFactory → SeFilesProviderFactory
+两条路径（SeTargetItemsProvider 或 FileSearchEverywhereContributor，安装版开关未确认）
+共用 platform/lang-impl 的 GotoFileModel、GotoFileItemProvider、DefaultFileNavigationContributor
+及 FilenameIndex。ChooseByNamePopup、SearchEverywhereNavigationHandler 分解行列，空行号、
+0、溢出仍搜文件。NameGrouper 逐步把前缀移给 DirectoryPathMatcher，目录分隔符允许跳层。
+platform/util 的 NameUtilCore、MinusculeMatcherImpl、MinusculeMatcher、PreferStartMatchMatcherWrapper
+按词首分段、限制跳点和数字、奖励前缀和大写，结合父路径、同目录和深度排序。
+对照 ChooseByNameTest、NameUtilMatchingTest、SeTargetItemsProviderExactMatchTest、
+SeResultOrderingTest、SearchEverywhereNavigationHandlerTest、SeDefaultTargetItemSelectionProcessorTest。
+GotoFileCellRenderer.getRelativePathFromRoot 在相对路径前加根名，matchQualifiers
+用目录分替代名称分，因此 QD 也能由项目名中的 quick 和 a-b.c.d 末尾的 d 拼出。
+case14 中选中行的文件名和父路径均高亮，SeTargetItemPresentationRenderer 对
+presentableText 和 containerText 分别着色。按 GotoFileModel.convertToFileItemMatchers
+去掉目录模式末尾的分隔符，仅高亮可见相对路径。
+本地 worktree_search/names 在剪枝后按此规则匹配并保留前 200 项，限制回溯，
+省去虚拟文件索引、键盘布局纠错及历史/插件权重，候选及并列顺序可能有差异。
+
+Plico Windows 原生隐藏窗口，独立桌面，DirectX 150%，以下均在 artifacts/search/。
+visual-quick-queue/{empty,results,selected,line}-popup.png、visual-quick/none-popup.png
+与上方同名 rb 图对照。PlicoTestacd7a9bb0a234eec839ef429835c26ce，PID 37872。
+vendor/gpui-pre-windows/src/platform.rs 的 GetMessageW/PeekMessageW 经 translate_accelerator
+转发 WM_GPUI_KEYDOWN，直接 SendMessageW 普通按下会绕过转换。events.rs 对按放均读取
+GetKeyState 并合并重复事件。events.txt 与 raw.png 证实只 PostMessageW 不改变键态。
+向隐藏窗口排队 WM_KEYDOWN/UP 并同步设置、恢复自有线程键态，两轮均在第二次释放打开
+（empty、again）。未切前台、全局注入或验证实体键盘。
+空态折叠、1050×900 展开、下移选中和底栏路径通过。QuickDemo 只列 4 项，
+比参考少根和嵌套 node_modules、lib/ignored。保留本地文件图标、清空按钮及
+“在编辑器中打开”，无结果不扩范围。open、escape、visual-quick/click 分别确认跳行、
+关闭和中文路径单击。visual-quick-final/case14-popup.png 验证父路径高亮，
+visual-quick-light/unicode.png 验证浅色中文小窗。quick/compare/ordered.tsv 对比参考列表和本地匹配器，24 文件夹具
+43 组查询的候选和顺序均相同，visual-quick-cases/nearby-popup.png 另验已打开文件优先。
+visual-quick-wsl/{results,line,open,content}.png 验证 legion-wsl 的 Linux 端枚举、
+src/file.txt:3 和 Ctrl+Shift+F。只将文件名流送回 Rust 评分，要求发行版有 Python 3 和 rg。
+
 ## WSL 只读 Git 连接（2026-12-19，实施前）
 
 Windows 原生 Rebased 1.1.20，build 262.10968.SNAPSHOT。独立 WSL2 legion-wsl

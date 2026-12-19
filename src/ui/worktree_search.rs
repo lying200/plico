@@ -1,8 +1,11 @@
 use super::*;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
 use plico::worktree_search::{self as scanner, Hit, Results};
+mod file_list;
 
 pub(super) struct Panel {
+    files_only: bool,
+    active: Option<PathBuf>,
     owner: WeakEntity<Review>,
     root: PathBuf,
     query: Entity<InputState>,
@@ -46,6 +49,8 @@ impl Panel {
             SharedString::default()
         };
         let root = self.root.clone();
+        let files_only = self.files_only;
+        let active = self.active.clone();
         self.token = Cancel::default();
         let token = self.token.clone();
         self.task = cx.spawn(async move |this, cx| {
@@ -54,7 +59,13 @@ impl Panel {
                 .await;
             let worker = token.clone();
             let result = cx
-                .background_spawn(async move { scanner::search(&root, &text, &exclude, &worker) })
+                .background_spawn(async move {
+                    if files_only {
+                        scanner::find_files(&root, &text, active.as_deref(), &worker)
+                    } else {
+                        scanner::search(&root, &text, &exclude, &worker)
+                    }
+                })
                 .await;
             let _ = this.update(cx, |s, cx| s.complete(&token, result, cx));
         });
@@ -77,7 +88,11 @@ impl Panel {
     }
     fn select(&mut self, down: bool, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        let count = self.results.hits.len();
+        let count = if self.files_only {
+            self.results.files.len()
+        } else {
+            self.results.hits.len()
+        };
         if count == 0 {
             return;
         }
@@ -87,11 +102,17 @@ impl Panel {
         cx.notify();
     }
     fn open(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(hit) = self.results.hits.get(index) else {
-            return;
+        let (path, line) = if self.files_only {
+            let Some(file) = self.results.files.get(index) else {
+                return;
+            };
+            (file.path.clone(), self.results.line)
+        } else {
+            let Some(hit) = self.results.hits.get(index) else {
+                return;
+            };
+            (hit.path.clone(), Some(hit.line))
         };
-        let path = hit.path.clone();
-        let line = hit.line;
         self.stop();
         w.close_dialog(cx);
         let _ = self.owner.update(cx, |s, cx| {
@@ -102,7 +123,9 @@ impl Panel {
             s.source_token.cancel();
             s.source_generation += 1;
             s.open_project_file_in(self.root.clone(), path, false, w, cx);
-            if let Some(tab) = s.active_file_index().and_then(|i| s.file_tabs.get(i)) {
+            if let Some(line) = line
+                && let Some(tab) = s.active_file_index().and_then(|i| s.file_tabs.get(i))
+            {
                 tab.update(cx, |tab, cx| tab.open_search_hit(line, cx));
             }
         });
@@ -355,8 +378,7 @@ impl Render for Panel {
             .min_h(px(32.))
             .w_full();
         let exclude = input(&self.exclude).small().min_h(px(27.));
-        v_flex()
-            .h(px(height))
+        let panel = v_flex()
             .flex_shrink_0()
             .w_full()
             .bg(background)
@@ -367,7 +389,12 @@ impl Render for Panel {
             .capture_action(cx.listener(|s, _: &Enter, w, cx| {
                 cx.stop_propagation();
                 s.open(s.selected, w, cx);
-            }))
+            }));
+        if self.files_only {
+            return self.file_list(panel, query, w, cx);
+        }
+        panel
+            .h(px(height))
             .child(
                 h_flex()
                     .h(px(42.))
@@ -487,6 +514,9 @@ impl Review {
         }
     }
     pub(super) fn find_in_files(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(false, w, cx)
+    }
+    pub(super) fn open_search(&mut self, files_only: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.welcome || self.settings_open || w.has_active_dialog(cx) {
             return;
         }
@@ -510,6 +540,13 @@ impl Review {
                 .detach();
             }
             Panel {
+                files_only,
+                active: self
+                    .active_file_index()
+                    .and_then(|i| self.file_tabs.get(i))
+                    .map(|file| file.read(cx))
+                    .filter(|file| file.root() == self.repo.path)
+                    .map(|file| file.path.clone()),
                 owner,
                 root: self.repo.path.clone(),
                 query,
@@ -526,11 +563,17 @@ impl Review {
         });
         let focus = panel.read(cx).query.read(cx).focus_handle(cx);
         self.search_panel = Some(panel.downgrade());
-        w.open_dialog(cx, move |dialog, _, _| {
+        w.open_dialog(cx, move |dialog, w, _| {
             let close = panel.clone();
+            let dialog = if files_only {
+                let height = w.viewport_size().height.as_f32();
+                dialog
+                    .w(px(700.))
+                    .margin_top(px(((height - 600.) * 0.5).max(22.)))
+            } else {
+                dialog.centered(true).w(px(644.))
+            };
             dialog
-                .centered(true)
-                .w(px(644.))
                 .p_0()
                 .close_button(false)
                 .rounded(px(2.))
@@ -550,6 +593,149 @@ mod tests {
     use core::prelude::v1::test;
     use gpui::component::Root;
     use std::{fs, time::Duration};
+
+    fn tap(cx: &mut gpui::VisualTestContext) {
+        cx.simulate_modifiers_change(Modifiers {
+            shift: true,
+            ..Default::default()
+        });
+        cx.simulate_modifiers_change(Default::default());
+    }
+
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(350));
+        cx.run_until_parked();
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn quick_file_gesture_focus_selection_and_draft(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("plico-quick-file-{}", std::process::id()));
+        for dir in ["src", "tests"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("Demo.txt"), "one\ntwo\nthree").unwrap();
+        }
+        cx.update(gpui::component::init);
+        cx.update(crate::ui::init);
+        let mut review = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Review::new(PathBuf::new(), 100, None, w, cx));
+            review = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let review = review.unwrap();
+        cx.update(|w, cx| {
+            review.update(cx, |s, cx| {
+                s.welcome = false;
+                s.repo = Repository::new(&root);
+                s.focus.focus(w, cx);
+                cx.notify();
+            })
+        });
+        settle(cx);
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        cx.simulate_modifiers_change(shift);
+        cx.simulate_keystrokes("shift-a");
+        cx.simulate_modifiers_change(Default::default());
+        tap(cx);
+        cx.update(|w, cx| assert!(!w.has_active_dialog(cx)));
+        cx.simulate_modifiers_change(shift);
+        cx.simulate_click(gpui::point(px(4.), px(4.)), shift);
+        cx.simulate_modifiers_change(Default::default());
+        tap(cx);
+        cx.update(|w, cx| assert!(!w.has_active_dialog(cx)));
+        cx.simulate_keystrokes("ctrl-f");
+        settle(cx);
+        tap(cx);
+        cx.update(|w, cx| assert!(!w.has_active_dialog(cx)));
+        tap(cx);
+        settle(cx);
+        let panel = review.read_with(cx, |s, _| {
+            s.search_panel.as_ref().unwrap().upgrade().unwrap()
+        });
+        cx.update(|w, cx| {
+            assert!(panel.read(cx).files_only);
+            assert!(panel.read(cx).query.read(cx).focus_handle(cx).is_focused(w));
+        });
+        tap(cx);
+        tap(cx);
+        cx.simulate_input("pending");
+        let pending = panel.read_with(cx, |p, _| p.token.clone());
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(pending.cancelled());
+        cx.update(|w, cx| {
+            assert!(!w.has_active_dialog(cx));
+            assert!(
+                review
+                    .read(cx)
+                    .filter_search
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+        });
+        tap(cx);
+        tap(cx);
+        settle(cx);
+        cx.simulate_input("De");
+        let panel = review.read_with(cx, |s, _| {
+            s.search_panel.as_ref().unwrap().upgrade().unwrap()
+        });
+        let pending = panel.read_with(cx, |p, _| p.token.clone());
+        cx.simulate_input("mo:3");
+        settle(cx);
+        panel.update(cx, |p, cx| {
+            assert!(pending.cancelled());
+            p.complete(&pending, Ok(Results::default()), cx);
+            assert_eq!(p.results.files.len(), 2);
+        });
+        cx.simulate_keystrokes("down up down enter");
+        settle(cx);
+        let editor = review.read_with(cx, |s, cx| {
+            let doc = s
+                .documents
+                .get(&root, std::path::Path::new("tests/Demo.txt"))
+                .unwrap();
+            doc.read(cx).editor.clone()
+        });
+        editor.read_with(cx, |e, _| assert_eq!(e.cursor_position().line, 2));
+        cx.simulate_input("draft ");
+        tap(cx);
+        tap(cx);
+        settle(cx);
+        cx.simulate_input("tests/Demo:2");
+        settle(cx);
+        let position = cx.debug_bounds("quick-file-0").unwrap().center();
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.simulate_click(position, Default::default());
+        settle(cx);
+        review.read_with(cx, |s, cx| {
+            assert_eq!(s.file_tabs.len(), 1);
+            assert!(s.file_tabs[0].read(cx).dirty(cx));
+            assert!(editor.read(cx).text().to_string().contains("draft "));
+            assert_eq!(editor.read(cx).cursor_position().line, 1);
+        });
+        cx.simulate_keystrokes("ctrl-shift-f");
+        settle(cx);
+        review.read_with(cx, |s, cx| {
+            assert!(
+                !s.search_panel
+                    .as_ref()
+                    .unwrap()
+                    .upgrade()
+                    .unwrap()
+                    .read(cx)
+                    .files_only
+            )
+        });
+        cx.simulate_keystrokes("escape");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[gpui::test]
     fn local_find_empty_query_and_repository_change(cx: &mut gpui::TestAppContext) {

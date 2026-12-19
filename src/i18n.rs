@@ -88,6 +88,9 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
     }
     match english {
         "Find in Files" => "在文件中查找",
+        "Files" => "文件",
+        "Project Files" => "项目文件",
+        "Top files" => "仅显示前",
         "Exclude" => "排除",
         "e.g. generated, *.map" => "例如 generated, *.map",
         "Type search query to find in files" => "输入搜索内容以在文件中查找",

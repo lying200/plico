@@ -39,6 +39,9 @@ pub struct PathsMenu {
 }
 impl EventEmitter<Changed> for PathsMenu {}
 impl PathsMenu {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         cx.bind_keys([
             KeyBinding::new("up", PreviousPathItem, Some("PathsFilterMenu")),

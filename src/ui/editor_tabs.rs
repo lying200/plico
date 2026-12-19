@@ -453,12 +453,14 @@ impl Review {
                 .get(&target.identity().repository, &target.identity().path)
                 .is_some()
         {
-            self.source_token.cancel();
-            self.source_generation += 1;
-            self.open_project_file(target.identity().path.clone(), false, window, cx);
-            if let Some(tab) = self.active_file_index().and_then(|i| self.file_tabs.get(i)) {
-                tab.update(cx, |t, cx| t.jump_to_line(line, cx));
-            }
+            self.navigate_project_file(
+                target.identity().repository.clone(),
+                target.identity().path.clone(),
+                Some(line),
+                false,
+                window,
+                cx,
+            );
             return;
         }
         self.source_token.cancel();
@@ -466,8 +468,10 @@ impl Review {
         self.source_generation += 1;
         let generation = self.source_generation;
         let token = self.source_token.clone();
-        let root = self.repo.path.clone();
-        let expected_root = root.clone();
+        let root = target.identity().repository.clone();
+        let source_root = root.clone();
+        let expected_root = self.repo.path.clone();
+        let origin = self.review_place(cx);
         let path = target.source_path().to_path_buf();
         self.source_task = cx.spawn_in(window, async move |this, wx| {
             let result = wx
@@ -518,10 +522,15 @@ impl Review {
                 }
                 match result {
                     Ok((path, line)) => {
-                        s.open_project_file(path, false, window, cx);
-                        if let Some(tab) = s.active_file_index().and_then(|i| s.file_tabs.get(i)) {
-                            tab.update(cx, |t, cx| t.jump_to_line(line, cx));
-                        }
+                        s.navigate_project_file_from(
+                            origin,
+                            source_root,
+                            path,
+                            Some(line),
+                            false,
+                            window,
+                            cx,
+                        );
                     }
                     Err(error) => {
                         s.error = Some(error);
@@ -584,11 +593,15 @@ impl Review {
                 }
                 match result {
                     Ok((path, line)) => {
-                        s.open_project_file(path, false, window, cx);
+                        s.navigate_project_file(
+                            s.repo.path.clone(),
+                            path,
+                            Some(line),
+                            false,
+                            window,
+                            cx,
+                        );
                         window.activate_window();
-                        if let Some(tab) = s.active_file_index().and_then(|i| s.file_tabs.get(i)) {
-                            tab.update(cx, |t, cx| t.jump_to_line(line, cx));
-                        }
                     }
                     Err(e) => {
                         s.error = Some(e);
@@ -751,6 +764,20 @@ impl Review {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if preview {
+            self.open_project_file_unrecorded(root, path, true, window, cx);
+        } else {
+            self.navigate_project_file(root, path, None, false, window, cx);
+        }
+    }
+    pub(super) fn open_project_file_unrecorded(
+        &mut self,
+        root: PathBuf,
+        path: PathBuf,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if preview && !self.file_preview {
             return;
         }
@@ -809,6 +836,8 @@ impl Review {
         cx.notify();
     }
     pub(super) fn leave_diff_tab(&mut self, cx: &mut Context<Self>) {
+        self.source_token.cancel();
+        self.source_generation += 1;
         self.cancel_project_preview(cx);
         let active_diff = self.active_diff_index();
         let active_file = self.active_file_index();
@@ -1131,7 +1160,13 @@ impl Review {
                 self.tabs.push(tab);
                 self.tabs.len() - 1
             });
-        self.activate_diff_tab(index, window, cx);
+        let from = self.review_place(cx);
+        if self.active_diff_index() == Some(index) {
+            self.focus_after_diff(window, cx);
+        } else {
+            self.activate_diff_tab(index, window, cx);
+        }
+        self.record_review_navigation(from, cx);
     }
     pub(super) fn close_editor_ids(
         &mut self,

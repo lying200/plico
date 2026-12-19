@@ -26,7 +26,36 @@ impl Review {
                 let unshallow = owner
                     .upgrade()
                     .and_then(|owner| owner.read(cx).main_menu_unshallow.clone());
-                menu.submenu("Git", window, cx, move |mut menu, _, _| {
+                let can_back = owner
+                    .upgrade()
+                    .is_some_and(|v| v.read(cx).can_review_navigate(false));
+                let can_forward = owner
+                    .upgrade()
+                    .is_some_and(|v| v.read(cx).can_review_navigate(true));
+                let review_owner = owner.clone();
+                menu.submenu(t("Navigate"), window, cx, move |menu, _, _| {
+                    let back = review_owner.clone();
+                    let forward = review_owner.clone();
+                    menu.item(
+                        PopupMenuItem::new(t("Back"))
+                            .icon(jb_icon("left_dark.svg"))
+                            .disabled(!can_back)
+                            .action(Box::new(ReviewBack))
+                            .on_click(move |_, w, cx| {
+                                let _ = back.update(cx, |s, cx| s.review_navigate(false, w, cx));
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(t("Forward"))
+                            .icon(jb_icon("right_dark.svg"))
+                            .disabled(!can_forward)
+                            .action(Box::new(ReviewForward))
+                            .on_click(move |_, w, cx| {
+                                let _ = forward.update(cx, |s, cx| s.review_navigate(true, w, cx));
+                            }),
+                    )
+                })
+                .submenu("Git", window, cx, move |mut menu, _, _| {
                     for (label, action) in [
                         ("Push", 0),
                         ("Update Project", 3),
@@ -548,9 +577,11 @@ impl Review {
                             if s.active_file_index() == Some(index) {
                                 s.file_tabs[index].update(cx, |tab, cx| tab.focus_viewer(w, cx));
                             } else {
+                                let from = s.review_place(cx);
                                 s.leave_diff_tab(cx);
                                 s.editor_tabs.activate(s.file_tabs[index].entity_id());
                                 s.file_tabs[index].update(cx, |tab, cx| tab.activate(cx));
+                                s.record_review_navigation(from, cx);
                             }
                             cx.notify();
                         }))
@@ -595,7 +626,13 @@ impl Review {
                         .child(jb_icon("diff_dark.svg"))
                         .child(div().max_w(px(280.)).truncate().child(caption))
                         .on_click(cx.listener(move |s, _, w, cx| {
-                            s.activate_editor_neighbor(Some(tab_id), w, cx)
+                            if s.editor_tabs.active() != Some(tab_id) {
+                                let from = s.review_place(cx);
+                                s.activate_editor_neighbor(Some(tab_id), w, cx);
+                                s.record_review_navigation(from, cx);
+                            } else {
+                                s.focus_after_diff(w, cx);
+                            }
                         }))
                         .child(
                             Button::new(("close-diff", index))

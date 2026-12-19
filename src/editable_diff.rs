@@ -523,6 +523,40 @@ impl EditableDiff {
             editor.read(cx).cursor_position().line as usize,
         )
     }
+    pub fn restore_navigation_position(
+        &mut self,
+        original: bool,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = if original {
+            &self.original
+        } else {
+            &self.modified
+        };
+        let focused = self.original.read(cx).focus_handle(cx).is_focused(window)
+            || self.modified.read(cx).focus_handle(cx).is_focused(window);
+        let previous_focus = window.focused(cx);
+        self.original_active = original;
+        self.pending_reveal = self.line_ranges.iter().position(|(before, after)| {
+            let range = if original { before } else { after };
+            range.contains(&line)
+        });
+        editor.update(cx, |e, cx| {
+            e.set_cursor_position(
+                gpui_kit::component::input::Position::new(line as u32, 0),
+                window,
+                cx,
+            );
+        });
+        if !focused {
+            if let Some(previous_focus) = previous_focus {
+                previous_focus.focus(window, cx);
+            }
+        }
+        cx.notify();
+    }
     pub fn try_navigate(
         &mut self,
         next: bool,

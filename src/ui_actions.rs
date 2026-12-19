@@ -24,6 +24,8 @@ actions!(
         NextChange,
         PreviousChange,
         JumpToSource,
+        ReviewBack,
+        ReviewForward,
         CopyHash,
         EditCommitMessage,
         Find,

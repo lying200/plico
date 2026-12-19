@@ -180,14 +180,7 @@ impl Panel {
                     },
                 });
             }
-            s.source_token.cancel();
-            s.source_generation += 1;
-            s.open_project_file_in(self.root.clone(), path, false, w, cx);
-            if let Some(line) = line
-                && let Some(tab) = s.active_file_index().and_then(|i| s.file_tabs.get(i))
-            {
-                tab.update(cx, |tab, cx| tab.open_search_hit(line, cx));
-            }
+            s.navigate_project_file(self.root.clone(), path, line, true, w, cx);
         });
     }
     fn status(&self, cx: &App) -> String {

@@ -44,6 +44,7 @@ pub struct DiffTab {
     pending_navigation: Option<bool>,
     source_available: bool,
     last_source_position: Option<(bool, usize)>,
+    pending_history_position: Option<(bool, usize)>,
     unavailable: Option<&'static str>,
     pub snapshot_revision: u64,
     pub stash_origin: Option<StashOrigin>,
@@ -206,6 +207,7 @@ impl DiffTab {
             split_dragging: Default::default(),
             source_available: false,
             last_source_position: None,
+            pending_history_position: None,
             unavailable: None,
             snapshot_revision: 0,
             stash_origin: None,
@@ -335,6 +337,7 @@ impl DiffTab {
         self.picker = None;
         self.viewer = None;
         self.last_source_position = None;
+        self.pending_history_position = None;
         self.loading = false;
         cx.notify();
     }
@@ -630,17 +633,23 @@ impl DiffTab {
         {
             return None;
         }
-        if self.editable.is_some() {
-            if let Some(editable) = &self.editable {
-                let (original, line) = editable.read(cx).source_position(cx);
-                return Some((self.target.clone(), original, line));
-            }
+        let (original, line) = self.navigation_position(cx);
+        Some((self.target.clone(), original, line))
+    }
+    pub fn navigation_position(&self, cx: &App) -> (bool, usize) {
+        if let Some(position) = self.pending_history_position {
+            return position;
         }
-        let viewer = self.viewer.as_ref()?.read(cx);
+        if let Some(editable) = &self.editable {
+            return editable.read(cx).source_position(cx);
+        }
+        let Some(viewer) = self.viewer.as_ref().map(|viewer| viewer.read(cx)) else {
+            return (self.target.change().status.starts_with('D'), 0);
+        };
         let selected = viewer.selected_lines();
         // Toolbar pointer focus clears the visual selection before click.
         // Navigation still uses the last explicit source position.
-        let (original, line) = viewer
+        viewer
             .source_position()
             .map(|p| {
                 (
@@ -657,8 +666,17 @@ impl DiffTab {
                 })
             })
             .or(self.last_source_position)
-            .unwrap_or((self.target.change().status.starts_with('D'), 0));
-        Some((self.target.clone(), original, line))
+            .unwrap_or((self.target.change().status.starts_with('D'), 0))
+    }
+    pub fn restore_navigation_position(
+        &mut self,
+        original: bool,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_navigation = None;
+        self.pending_history_position = Some((original, line));
+        cx.notify();
     }
     fn clear_navigation_hint(&mut self, cx: &mut Context<Self>) {
         self.navigation_hint_task = Task::ready(());
@@ -825,6 +843,33 @@ impl Render for DiffTab {
                 .is_some_and(|focus| focus.is_focused(window))
         {
             self.focus_viewer(window, cx);
+        }
+        if !self.loading {
+            if let Some((original, line)) = self.pending_history_position.take() {
+                if let Some(editable) = &self.editable {
+                    editable.update(cx, |v, cx| {
+                        v.restore_navigation_position(original, line, window, cx)
+                    });
+                } else if let Some(viewer) = &self.viewer {
+                    viewer.update(cx, |v, cx| {
+                        use gpui_kit::component::diff::{
+                            DiffLinePosition, DiffLineRange, DiffSide,
+                        };
+                        if let Some(path) = v.files().first().map(|f| f.path().clone()) {
+                            let side = if original {
+                                DiffSide::Original
+                            } else {
+                                DiffSide::Modified
+                            };
+                            v.set_selected_lines(
+                                Some(DiffLineRange::new(path.clone(), side, line + 1, line + 1)),
+                                cx,
+                            );
+                            v.scroll_to_line(DiffLinePosition::new(path, side, line + 1), cx);
+                        }
+                    });
+                }
+            }
         }
         let id = self.target.identity();
         let short = |r: &str| r[..8.min(r.len())].to_owned();

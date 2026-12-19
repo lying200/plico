@@ -196,6 +196,8 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Invalid hosting response" => "服务器响应无效",
         "Server" => "服务器：",
         "Back" => "返回",
+        "Navigate" => "导航",
+        "Forward" => "前进",
         "Generate…" => "生成…",
         "or" => "或",
         "Token belongs to a different account" => "Token 不属于当前账号",

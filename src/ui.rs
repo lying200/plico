@@ -47,6 +47,7 @@ mod repository_popup;
 mod repository_project;
 mod revert_recovery;
 mod revert_saved;
+mod review_navigation;
 mod reword;
 mod saved_changes;
 mod sequencer;
@@ -110,6 +111,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", Back, Some("Review")),
         KeyBinding::new("ctrl-f4", CloseFile, Some("Review")),
         KeyBinding::new("f4", JumpToSource, Some("Review")),
+        KeyBinding::new("ctrl-alt-left", ReviewBack, Some("Review")),
+        KeyBinding::new("ctrl-alt-right", ReviewForward, Some("Review")),
         KeyBinding::new("f7", NextChange, Some("Review")),
         KeyBinding::new("shift-f7", PreviousChange, Some("Review")),
         KeyBinding::new("ctrl-shift-c", CopyHash, Some("Review")),
@@ -237,6 +240,7 @@ pub struct Review {
     file_tabs: Vec<Entity<crate::project_view::FileTab>>,
     documents: crate::editing::Documents,
     editor_tabs: plico::editor_tabs_state::Tabs<EntityId>,
+    review_history: review_navigation::History,
     bottom_preview: bool,
     log_files_options: layout_preferences::LogFilesOptions,
     file_preview: bool,
@@ -443,6 +447,7 @@ impl Review {
             file_tabs: Vec::new(),
             documents: Self::new_documents(cx),
             editor_tabs: Default::default(),
+            review_history: Default::default(),
             saved_changes_available: false,
             stash_open: false,
             commit_stash_selected: false,
@@ -816,6 +821,8 @@ impl Render for Review {
             .on_action(cx.listener(|s, _: &OpenSettings, w, cx| s.open_settings(w, cx)))
             .on_action(cx.listener(|s, _: &CreateBranch, w, cx| s.new_branch_dialog("HEAD".into(),w,cx)))
             .on_action(cx.listener(|s, _: &JumpToSource, w, cx| s.jump_to_source(w, cx)))
+            .on_action(cx.listener(|s, _: &ReviewBack, w, cx| s.review_navigate(false, w, cx)))
+            .on_action(cx.listener(|s, _: &ReviewForward, w, cx| s.review_navigate(true, w, cx)))
             .on_action(cx.listener(|s, _: &Refresh, w, cx| s.refresh_current(w, cx)))
             .on_action(cx.listener(|s, _: &Older, _, cx| s.move_commit(1, cx)))
             .on_action(cx.listener(|s, _: &Newer, _, cx| s.move_commit(-1, cx)))

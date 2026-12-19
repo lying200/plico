@@ -16010,3 +16010,76 @@ platform/usageView-impl/src/com/intellij/usages/impl/UsagePreviewPanel.kt 创建
 visual-aligned-wsl/{selected,dense}-popup.png 验证选中 src 和截断。每条最多 19 行，
 命中行复用片段，另 18 行各限 96 字符、192 字节，500 条前后文至多 1,728,000 字节
 （仅 UTF-8 内容），WSL 单次读回上限 8 MiB。
+
+## 审阅位置后退与前进（2026-12-19）
+
+实施前在独立 Windows 桌面 PlicoTest6025bd44060249d092f8696467128152（Rebased PID 40636），
+独立配置、临时 plico-review-nav-3349、main 两次提交 e006e52 / 6f90322，工作区干净，
+同级本地 bare origin。安装版 Rebased 1.1.20 / IC-262.10968.SNAPSHOT。
+artifacts/review-navigation/03-commit.png 选第二次提交，04-diff.png 双击 a.txt 后左右 Diff
+显示第 21、50 行差异，点正文及工具栏 pencil，05-source-a.png 跳至 a.txt:21。
+06-search.png 用 FindInPath action 搜 Other line 40，双击唯一结果，07-source-b.png
+打开 b.txt:40。调用项目 Back action 两次（每次以当前可见编辑器为 context），
+10-back-action.png 和 14-second-back.png 分别返回 a.txt:21 和原 Repository Diff: a.txt:21，
+15-forward-a.png、16-forward-b.png 再依次恢复。17-navigate-menu.png 确认主菜单 Navigate
+首组 Back/Forward，左/右箭头图标，右侧 Ctrl+Alt+Left/Right，当前 Forward 灰显。
+18-menu-entry.png 为入口背景。运行时 action 绑定与源码一致。实按系统键盘、同文件跳行、
+底部 Diff、取消／失效文件未验证。隔离桌面中 Swing 派发指针并调用 ActionManager。
+未获得系统级键盘焦点，首次调用 EditSource 被拒，后用 Diff pencil 成功。标题栏斜箭头
+为 Git Update/Push，误点 Update 对话框已取消，未执行 Git 写操作。
+
+已读 detachhead/rebased ce76b45f93425c39f2a211f1174e6679c9ece0aa（源码 commit，
+与安装版构建号独立）。platform/platform-impl/src/com/intellij/ide/actions/BackAction.kt、
+ForwardAction.java 优先使用 context History，否则使用项目 IdeDocumentHistory。无可用历史
+或 modal 时禁用。platform/platform-resources/src/keymaps/$default.xml 定义 Ctrl+Alt+Left/Right。
+platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/IdeDocumentHistoryImpl.kt
+在 command start 捕获位置，仅显式 navigation 且发生移动时入有限 back 队列。新导航截断
+forward，back/forward 期间抑制重复记录，去除失效文件。异步 prepareHistorySnapshot
+完成时比较前后 caret/状态，空移动不记。已读 platform/platform-tests/testSrc/com/intellij/
+openapi/fileEditor/impl/IdeDocumentHistoryTest.java 的 no recording、simple navigation、
+queue cutoff、invalid，IdeDocumentHistoryFunctionalTest.kt 的 near place、async same place、
+blocking single back place。Plico 映射到 Review 的项目内位置历史、editor_tabs 的显式
+打开入口、DiffTab 的目标及源码行恢复、FileTab 的 caret，复用文档与请求 generation。
+主菜单 Navigate 放在 Git 组之前，保持现有标题栏布局。仅保留审阅导航，有限位置数据，
+不加入 IntelliJ 的编辑位置历史、任意工具窗口 History 或 IDE 跳转能力。
+
+本地实现见 src/ui/review_navigation.rs（每个 Review 的 64 个位置队列，前进/后退、重复、
+失效文件及项目隔离），src/ui/editor_tabs.rs（显式文件跳转、F4 请求代次和 Tab 切换），
+src/ui/worktree_search.rs::Panel::open（文件搜索和全文搜索共用入口），src/project_view.rs::FileTab
+（逻辑行列），src/diff_tab.rs 与 src/editable_diff.rs（固定版本的 Diff 目标、侧别、行号和差异
+可见范围）。src/ui/chrome.rs 主菜单 Navigate 保留既有项目、Git 和窗口按钮，用既有
+Apache-2.0 left_dark.svg / right_dark.svg 图标及 GPUI 的快捷键提示。
+关闭文件后的历史位置按路径重建，缺失磁盘文件跳过，仍有草稿的文档继续复用。
+Log 过滤/刷新、后台查询和程序恢复不入队。新导航截断前进，关闭窗口或切换项目重置历史。
+历史 Diff 以固定 revision 重开，因此 Log 当前筛选不妨碍返回。保留 Plico 的源码编辑
+和文档保存生命周期。返回精确行列或 Diff 侧与行，任意滚动偏移暂不保存。
+本轮范围为 Log 的独立历史 Diff Tab 和普通源文件，底部预览、编辑历史、工作区 Diff
+以及 WSL 上的原生位置恢复未验。
+
+实施后首次 Windows 原生 DirectX 隐藏窗口复验在独立桌面 PlicoTest6664b3c30a184355910ad5265eabcc3e
+（PID 44408），隔离配置及同一临时仓库，150% 缩放 2858×1526。
+artifacts/review-navigation/visual-navigation/ 下 entry、project、commit、diff、source-a、
+search-results、source-b 记录与参考相同的 6f90322/a.txt:21 → a.txt:21 → b.txt:40。
+Back 菜单实际点击返回 a.txt:21（back-a），Ctrl+Alt+Left 返回历史 Diff（back-diff），
+Forward 菜单点击和 Ctrl+Alt+Right 依次恢复 a.txt:21 与 b.txt:40（forward-a、forward-b）。
+菜单三态 menu-disabled、menu-back-enabled、menu-forward-enabled；快捷键提示实际可见。
+再次全文查 b.txt:60（same-file-new）后回到 b.txt:40（same-file-back），复用同一文件 Tab。
+截图为隐藏原生窗口的实际渲染，键盘由窗口派发，未占用前台。参考窗口 2100×1500，
+Plico 当前原生窗口尺寸、导航栏、文本行高度、文件页标题和弹窗布局不同，像素级保真待办。
+首次回 Diff 时第 21 行可见但纵向位置略有变化，后续沿既有差异范围对齐逻辑复验。
+
+最终原生复验在独立桌面 PlicoTest818d16589ad64926afbb50b9a6ff416c、PID 13988，
+artifacts/review-navigation/visual-navigation-final/，同仓库和 2858×1526。
+各截图同名 txt 记录根内文件、行列或完整 revision、Diff 侧及 back/forward 可用状态。
+菜单 Back/Forward 左右箭头已用既有 JetBrains 图标，三态、菜单点击、键盘、全文搜索、
+同文件 40→60→40 均再次通过。diff.png 和 back-diff.png 的第 21 行蓝色背景
+在左编辑器 x=1000 像素采样均为 y=645–674，原差异位置恢复。任意手动滚动偏移仍不保存。
+
+Windows Rust 1.99.0 / Git 2.54.0.windows.1 / nextest 0.9.150，最多两个 Cargo jobs。
+cargo check --locked --offline --bin plico 第一轮通过，最终原生测试构建与隔离 desktop
+定向测试通过（3/3，200 项过滤）。证据 artifacts/test-runs/3cec-18f2ad607ec4ec84-0。
+覆盖第 51 行 Diff 的 F4→双向导航、跨文件/同文件、刷新时历史稳定、搜索对话框
+屏蔽审阅快捷键、失效文件跳过、取消过期源码请求、切换项目清空、队列上限/分支截断，
+以及现有搜索的草稿和迟到结果回归。原生加载、取消和失效文件未单独截图。
+fmt 和 git diff --check 通过。并行开发按定向范围验证，全量 desktop、navigation
+和 CI 尚待集成阶段统一运行。未验证实际 Windows 系统级按键、其他 DPI 或内存指标。

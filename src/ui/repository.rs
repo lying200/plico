@@ -192,6 +192,7 @@ impl Review {
         self.close_worktree_search(window, cx);
         self.search_memory = None;
         self.shift_taps = Default::default();
+        self.review_history = Default::default();
         self.repo = Repository::new(path);
         self.project_roots =
             cx.new(|cx| super::project_roots::ProjectRoots::open(self.repo.path.clone(), cx));

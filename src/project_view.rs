@@ -832,6 +832,7 @@ pub struct FileTab {
     history_view: Option<Entity<crate::history_view::HistoryView>>,
     history_position: Option<crate::history_view::ReadingState>,
     jump_line: Option<usize>,
+    jump_column: u32,
     pub path: PathBuf,
     pub preview: bool,
     request_focus: bool,
@@ -875,6 +876,7 @@ impl FileTab {
             history_view: None,
             history_position: None,
             jump_line: None,
+            jump_column: 0,
             preview: false,
             request_focus: true,
             viewer: None,
@@ -1054,9 +1056,24 @@ impl FileTab {
         self.jump_to_line(line, cx);
     }
     pub fn jump_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
-        self.jump_line = Some(line);
+        self.jump_to_position(Position::new(line as u32, 0), cx);
+    }
+    pub fn jump_to_position(&mut self, position: Position, cx: &mut Context<Self>) {
+        self.jump_line = Some(position.line as usize);
+        self.jump_column = position.character;
         self.reading_position = None;
         cx.notify();
+    }
+    pub fn navigation_position(&self, cx: &App) -> Position {
+        if let Some(line) = self.jump_line {
+            return Position::new(line as u32, self.jump_column);
+        }
+        if let Some(viewer) = &self.viewer {
+            return viewer.read(cx).cursor_position();
+        }
+        self.reading_position
+            .map(|p| if p.reversed { p.start } else { p.end })
+            .unwrap_or(Position::new(0, 0))
     }
     fn history_requested(&mut self, selected: bool, cx: &mut Context<Self>) {
         if self.history {
@@ -1337,8 +1354,9 @@ impl Render for FileTab {
                 self.request_focus = false;
             }
             if let Some(line) = self.jump_line.take() {
+                let column = self.jump_column;
                 viewer.update(cx, |s, cx| {
-                    s.set_cursor_position(Position::new(line as u32, 0), window, cx)
+                    s.set_cursor_position(Position::new(line as u32, column), window, cx)
                 });
             }
         }

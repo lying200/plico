@@ -89,6 +89,7 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
     match english {
         "Find in Files" => "在文件中查找",
         "Exclude" => "排除",
+        "e.g. generated, *.map" => "例如 generated, *.map",
         "Search working tree on disk" => "搜索磁盘上的工作树",
         "Matching lines" => "匹配行",
         "First 500 lines only" => "仅显示前 500 行",

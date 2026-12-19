@@ -15835,3 +15835,6 @@ glob，列表左列行号、按文件连续显示并在组首标路径，底部�
 剪枝对照见 artifacts/bench.log。深层同一目录 4097 个小文件，轮换 node_modules、
 改名 ordinary、显式排除 ordinary，查询无命中，debug 核心入口各三次中位数分别为
 Windows 10/1166/7 ms，WSL 388/991/370 ms（含进程与解析，不含 UI，回归并行中）。
+
+同一实机掩码对照下，空排除框明确标注示例。artifacts/search/hint-{zh-CN,en}/
+下 empty.png、active.png、cleared.png 验证输入 generated 再清空，结果 4→3→4。

@@ -283,7 +283,8 @@ impl Review {
         let panel = cx.new(|cx| {
             let query =
                 cx.new(|cx| InputState::new(w, cx).placeholder(t("Search working tree on disk")));
-            let exclude = cx.new(|cx| InputState::new(w, cx).placeholder("generated, *.map"));
+            let exclude =
+                cx.new(|cx| InputState::new(w, cx).placeholder(t("e.g. generated, *.map")));
             for field in [&query, &exclude] {
                 cx.subscribe(field, |s: &mut Panel, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {

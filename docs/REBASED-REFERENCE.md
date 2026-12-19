@@ -15521,3 +15521,17 @@ Rebased 2450423 的 GitRepositoryUpdater.kt 本轮全文复核，按 VFS 事件�
 refs/operation 诊断包装后的原生复核：artifacts/observation-trace-20261030/native/loaded.png，
 同一十万提交 fixture、10000 行、未开 Diff；构建哈希及归属断言见性能审计本批记录。
 本次只观察默认关闭的诊断，不改变轮询或界面行为；自有 PID 24776 随 Job 清理，用户窗口保留。
+
+## 2026-12-19 Markdown 行内代码对比度
+
+改动前，Windows 原生 Rebased 1.1.20（IC-262.10968.SNAPSHOT）加载已安装的 Markdown 262.10968.63 副本。独立 Windows 桌面、独立配置和缓存，在临时目录 plico-ref-5586-md/review 建 main 单提交、干净 README.md 和本地 bare origin。样例见 artifacts/native-ui/inline-code.md（普通段落、三个反引号行内片段及 sh 围栏）。启动时传仓库和 README.md，在项目确认框选 Preview in Safe Mode，分别用 Islands Dark、Islands Light 加载。仅用自启进程内 Swing 按钮和窗口绘制读取，不操作用户桌面。入口 artifacts/ref/entry.png，双栏实图 artifacts/ref/rebased-dark.png、artifacts/ref/rebased-light.png（2100×1500）。安全模式提示及 IDE 错误通知可见，未加载项目配置，正文、三处行内代码与围栏完整呈现。左项目树，右侧活动 README Tab，右上中间双栏按钮选中，源码在左、比例字体预览在右。行内等宽字沿用正文色，紧凑底色与下方独立代码块相同，后者另有语法色。实测深色字/底 #BCBEC4/#2C2D30，浅色 #080808/#F4F7F9。未验证快捷键、焦点迁移、运行中切主题和其他预览模式。
+
+另读 detachhead/rebased 4aec35256d765c217aa0d662b82ac4e860c396fd 的 plugins/markdown/core 下列源码，未假设安装插件与此 commit 同构建。
+- src/org/intellij/plugins/markdown/ui/preview/MarkdownPreviewFileEditor.kt 的 updateHtml 取消旧任务，doUpdateHtml 检查面板与文件，按面板类型提交 Markdown 或 HTML。
+- src/org/intellij/plugins/markdown/extensions/common/BaseStylesExtension.kt 提供默认样式与主题 CSS。ui/preview/PreviewStyleScheme.kt 的 fromCurrentTheme 读取编辑器前景，按明暗设置半透明 fenceBackgroundColor。PreviewLAFThemeStyles.kt 的 createStylesheet 给正文、code 和 pre 同一前景，给 code 和 pre 同一底色。resources/org/intellij/plugins/markdown/extensions/common/baseStyles/default.css 让 pre 内 code 背景透明，避免叠色。
+
+修前 Plico，原生隐藏窗口通过 Review::open_project_file 打开同一 README.md，使用真实 FileTab、编辑文档及 MarkdownPreview，未验证项目树点击。双栏见 artifacts/native-ui/dark-20261219-150242-402/markdown.png 和 artifacts/native-ui/light-20261219-150300-287/markdown.png。首个行内代码区域 (1599,217,122,23)，深/浅字 #BCBEC4/#080808，底色均为 #F5F5F5，深色几乎不可读。vendor/gpui-base/src/text/style.rs 的 TextViewStyle::default 从 light tokens 把 accent 写入 inline_code.background_color，with_code_background 仅设置独立字段。node.rs 的 mark.code 使用 inline_code_highlight，有显式背景就不回退。本地映射为在 src/markdown_preview.rs 的 TextView 样式清除默认行内覆盖，让它继承现有代码背景 #26282B/#F7F8F9。保留 GPUI 原生渲染、现有纯色与间距、围栏语法、文档订阅及生命周期，避免影响其他 TextView。未做像素级还原。
+
+修后 Windows 原生同场景截图（2858×1526）见 artifacts/native-ui/markdown-dark-20261219-150658-265/markdown.png 和 artifacts/native-ui/markdown-light-20261219-150707-342/markdown.png。按实测字色和底色的 sRGB 相对亮度计算，深色 #BCBEC4/#26282B 从 1.70∶1 提升到 7.95∶1，浅色 #080808/#F7F8F9 从 18.37∶1 到 18.83∶1。逐像素比较预览区（x≥1470、y≥130），两种主题的全部变化均在三处行内代码框内，正文和围栏含语法色无像素差异，见 artifacts/compare.txt。仅调整此预览的行内背景继承，不改 GPUI 或主题资产。
+
+Rust 1.99.0，WSL cargo xwin test --no-run --locked --features desktop-tests --bin plico --target x86_64-pc-windows-msvc。以 07684533 加本次预览修复和回归测试的源码单独编译，Windows 隔离目录中按 markdown 过滤并串行运行，6 项通过、185 项未选。另以测试专用程序对隐藏窗口执行 DirectX 读回，深浅主题均检测到两行行内背景及一个围栏。未跑全量、CI 或滚动测试。

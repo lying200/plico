@@ -131,6 +131,19 @@ impl MarkdownPreview {
         self.state.update(cx, |state, cx| state.set_text(text, cx));
     }
 }
+fn preview_style(cx: &App) -> TextViewStyle {
+    TextViewStyle::default()
+        .with_dark(true)
+        .with_foreground(rgb(crate::ui_theme::color(cx, 0xbcbec4, 0x080808)).into())
+        .with_muted_foreground(rgb(crate::ui_theme::color(cx, 0x868a91, 0x73767c)).into())
+        .with_link(rgb(crate::ui_theme::color(cx, 0x6daaf5, 0x2f5eb9)).into())
+        .with_code_background(rgb(crate::ui_theme::color(cx, 0x26282b, 0xf7f8f9)).into())
+        // Drop Base's light accent so inline spans inherit the code background.
+        .with_inline_code(HighlightStyle::default())
+        .with_border(rgb(crate::ui_theme::color(cx, 0x393b40, 0xdddfe4)).into())
+        .with_selection(rgb(crate::ui_theme::color(cx, 0x2f4d7b, 0xd0dffe)).into())
+}
+
 impl Render for MarkdownPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let directory = self.directory.clone();
@@ -148,24 +161,7 @@ impl Render for MarkdownPreview {
                 TextView::new(&self.state)
                     .selectable(true)
                     .scrollable(true)
-                    .style(
-                        TextViewStyle::default()
-                            .with_dark(true)
-                            .with_foreground(
-                                rgb(crate::ui_theme::color(cx, 0xbcbec4, 0x080808)).into(),
-                            )
-                            .with_muted_foreground(
-                                rgb(crate::ui_theme::color(cx, 0x868a91, 0x73767c)).into(),
-                            )
-                            .with_link(rgb(crate::ui_theme::color(cx, 0x6daaf5, 0x2f5eb9)).into())
-                            .with_code_background(
-                                rgb(crate::ui_theme::color(cx, 0x26282b, 0xf7f8f9)).into(),
-                            )
-                            .with_border(rgb(crate::ui_theme::color(cx, 0x393b40, 0xdddfe4)).into())
-                            .with_selection(
-                                rgb(crate::ui_theme::color(cx, 0x2f4d7b, 0xd0dffe)).into(),
-                            ),
-                    )
+                    .style(preview_style(cx))
                     .image_source(move |uri| {
                         let value = uri.to_string();
                         match image_path(&directory, &value) {
@@ -231,6 +227,32 @@ mod interaction_tests {
     use super::*;
     use core::prelude::v1::test;
     use gpui::component::Root;
+
+    #[gpui::test]
+    fn inline_code_uses_the_current_theme_code_surface(cx: &mut TestAppContext) {
+        use gpui::component::{Theme, ThemeMode};
+
+        cx.update(gpui::component::init);
+        cx.update(|cx| {
+            for (theme, foreground, background) in [
+                (ThemeMode::Dark, 0xbcbec4, 0x26282b),
+                (ThemeMode::Light, 0x080808, 0xf7f8f9),
+            ] {
+                Theme::change(theme, None, cx);
+                let style = preview_style(cx);
+                let inline = style.inline_code();
+                assert_eq!(
+                    inline.color.unwrap_or(style.foreground()),
+                    Hsla::from(rgb(foreground))
+                );
+                assert_eq!(style.code_background(), Hsla::from(rgb(background)));
+                assert_eq!(
+                    inline.background_color.unwrap_or(style.code_background()),
+                    style.code_background()
+                );
+            }
+        });
+    }
 
     #[gpui::test]
     fn preview_tracks_draft_changes_and_programmatic_reload(cx: &mut TestAppContext) {

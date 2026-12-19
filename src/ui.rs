@@ -353,6 +353,14 @@ fn titlebar_button(id: &'static str) -> Button {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+fn project_window_title(path: &std::path::Path) -> String {
+    if path.as_os_str().is_empty() {
+        return "Plico".into();
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("{name} – Plico")
+}
+
 impl Review {
     pub fn new(
         path: PathBuf,
@@ -361,14 +369,7 @@ impl Review {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        window.set_window_title(&if path.as_os_str().is_empty() {
-            "Plico".into()
-        } else {
-            format!(
-                "Plico – {}",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            )
-        });
+        window.set_window_title(&project_window_title(&path));
         crate::ui_theme::ensure_initialized(cx);
         let focus = cx.focus_handle();
         let history_focus = cx.focus_handle().tab_stop(true);
@@ -1049,5 +1050,18 @@ impl Render for Review {
             .when_some(self.adjacent_menu.clone(), |v, menu| v.child(deferred(anchored()
                 .position(self.adjacent_position).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(100)))
             .into_any_element()
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod tests {
+    use super::project_window_title;
+    use std::path::Path;
+
+    #[test]
+    fn window_title_puts_project_name_first() {
+        assert_eq!(project_window_title(Path::new("")), "Plico");
+        let project = Path::new("work/星河 项目");
+        assert_eq!(project_window_title(project), "星河 项目 – Plico");
     }
 }

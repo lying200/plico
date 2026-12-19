@@ -1,5 +1,25 @@
 # Rebased 源码对照入口
 
+## 项目原生窗口标题（2026-12-19）
+
+Windows Rebased 1.1.20（262.10968.SNAPSHOT）在隔离桌面直接打开临时仓库“星河 项目”
+（main 一次提交、本地 bare remote）。顶部项目选择器显示文件夹名，Log 加载前后用
+GetWindowTextW 读到“星河 项目”→“星河 项目 – Log”。见 `artifacts/window-title/ref/`
+的 `entry.png`、`loaded.png` 和 `acceptance.log`，自绘栏截图不能单独证明系统标题。
+
+上游 ce76b45f93425c39f2a211f1174e6679c9ece0aa 的
+`platform/platform-impl/src/com/intellij/openapi/wm/impl/` 中，
+`PlatformFrameTitleBuilder.kt::getProjectTitle` 默认使用项目名，重名等情况可补路径；
+`ProjectFrameHelper.kt::updateTitle` 先放项目标题，再追加文件或视图信息。
+Plico 按用户指定固定为“项目名 – Plico”，沿用文件夹名，不随标签变化或追加路径。
+`src/ui.rs` 新建窗口与 `src/ui/repository.rs` 当前窗口换项目共用格式，欢迎页保留“Plico”。
+
+Windows 原生验证见 `artifacts/window-title/windows/`。同条件启动后，从顶部项目菜单
+选择 Nova → 新窗口，再在第二窗选“青 空”→ 当前窗口。按窗口句柄核对 `acceptance.log`：
+第一窗始终为“星河 项目 – Plico”，第二窗由“Nova – Plico”变为“青 空 – Plico”，
+Log 加载完成后不变。欢迎页仅显示“Plico”。对应截图为 `first.png`、`menu.png`、
+`new-dialog.png`、`new.png`、`current-dialog.png`、`current.png`、`first-again.png` 和 `welcome.png`。
+
 ## 双 Shift 定位文件（2026-12-19）
 
 实施前核对 Windows Rebased 1.1.20 (262.10968.SNAPSHOT)，独立配置和桌面

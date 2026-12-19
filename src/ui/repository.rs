@@ -187,10 +187,7 @@ impl Review {
         self.welcome = false;
         self.dismiss_repository_menu(cx);
         self.branch_popup.reset_project(path.clone());
-        window.set_window_title(&format!(
-            "Plico – {}",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ));
+        window.set_window_title(&project_window_title(&path));
         self.details_cache.clear();
         self.close_worktree_search(window, cx);
         self.shift_taps = Default::default();

@@ -242,7 +242,10 @@ impl Editing {
             || self.invalid_edit
             // IME preedit changes the editor before InputEvent::Change. Close
             // and repository switching must not mistake that draft for clean.
-            || !self.editor.read(cx).text().chars().eq(self.document.text().chars())
+            || self.editor.read(cx).text() != self.document.text()
+    }
+    pub fn saved_baseline(&self, cx: &App) -> Option<std::sync::Arc<[u8]>> {
+        (!self.pending(cx)).then(|| self.document.disk())
     }
     pub fn saving(&self) -> bool {
         self.reloading || self.document.saving()

@@ -646,6 +646,44 @@ impl Review {
         cx.subscribe_in(
             tab,
             window,
+            |s, tab, event: &crate::project_view::ShowLineCommit, w, cx| {
+                if s.active_file_index().and_then(|i| s.file_tabs.get(i)) != Some(&tab) {
+                    return;
+                }
+                let mut target = event.0.clone();
+                let identity = plico::recent_projects::identity(&target.root);
+                if identity == plico::recent_projects::identity(&s.repo.path) {
+                    target.root = Arc::new(s.repo.path.clone());
+                } else if let Some(root) = s
+                    .project_roots
+                    .read(cx)
+                    .snapshot()
+                    .and_then(Result::ok)
+                    .and_then(|catalog| {
+                        catalog
+                            .roots
+                            .iter()
+                            .find(|repo| plico::recent_projects::identity(&repo.path) == identity)
+                            .map(|repo| repo.path.clone())
+                    })
+                {
+                    target.root = Arc::new(root);
+                } else {
+                    s.error = Some(t("Repository is unavailable in this Log").into());
+                    cx.notify();
+                    return;
+                }
+                s.leave_diff_tab(cx);
+                s.local = false;
+                let fresh = s.log_query.history_loading();
+                s.navigate_log_commit(target.hash[..8].to_owned(), target, false, fresh, w, cx);
+                cx.notify();
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            tab,
+            window,
             |s, _, event: &crate::project_view::HistoryRequested, window, cx| {
                 if let Some(selection) = event.selection.clone() {
                     let owner = cx.entity().downgrade();

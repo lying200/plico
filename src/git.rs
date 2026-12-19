@@ -1298,6 +1298,26 @@ impl Repository {
         if roots.is_empty() {
             return Ok(None);
         }
+        // WSL review navigation uses the existing paged Log protocol. Never
+        // forward an unbounded hash stream or start Windows Git on the UNC.
+        #[cfg(windows)]
+        if wsl::location(&self.path).is_some() {
+            let mut offset = 0;
+            loop {
+                let page = self.topology_page(roots, offset, HISTORY_PAGE, token)?;
+                if let Some(index) = page
+                    .commits
+                    .iter()
+                    .position(|c| c.id.eq_ignore_ascii_case(target))
+                {
+                    return Ok(Some(offset + index));
+                }
+                if !page.more {
+                    return Ok(None);
+                }
+                offset += page.commits.len();
+            }
+        }
         let mut args = vec![
             "log",
             "--date-order",
@@ -1372,7 +1392,7 @@ impl Repository {
         if let Some(filter) = filter {
             args.extend(filter.paths.iter().map(String::as_str));
         }
-        let output = self.text(&args, token)?;
+        let output = self.review_text(&args, token)?;
         let mut commits = Vec::with_capacity(limit + 1);
         for line in output.lines() {
             if token.cancelled() {
@@ -1501,6 +1521,14 @@ impl Repository {
         args.push("--");
         if let Some(filter) = filter {
             args.extend(filter.paths.iter().map(String::as_str));
+        }
+        #[cfg(windows)]
+        if roots.iter().all(|id| is_oid(id)) && wsl::location(&self.path).is_some() {
+            // The bridge already supplies --literal-pathspecs. Keep range
+            // queries for operation previews on their existing host path.
+            let bytes =
+                self.review_read(&args[1..].iter().map(OsStr::new).collect::<Vec<_>>(), token)?;
+            return crate::topology::read(bytes.as_slice()).map_err(|e| e.to_string());
         }
         self.read_stream(
             &args.iter().map(OsStr::new).collect::<Vec<_>>(),

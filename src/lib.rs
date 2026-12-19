@@ -16,6 +16,7 @@ pub mod graph;
 pub mod graph_print;
 pub mod history;
 pub mod layout_preferences;
+pub mod line_history;
 pub mod lookup_layout;
 pub mod project_log;
 pub mod project_sequence;

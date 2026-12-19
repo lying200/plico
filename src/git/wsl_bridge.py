@@ -43,7 +43,7 @@ def run(root, args):
         return
     # Git can invoke a clean/process filter even during status. Do not start
     # a Linux filter merely because a project was opened on Windows.
-    if args[0] in ("status", "--no-literal-pathspecs", "diff"):
+    if args[0] in ("status", "--no-literal-pathspecs", "diff", "blame"):
         check = ["config", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"]
         if execute(root, check, check_only=True) != 1:
             reason = b"Cannot safely read WSL worktree with external or unreadable Git filters"

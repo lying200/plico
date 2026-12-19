@@ -15932,6 +15932,23 @@ loading/fetch-dark-20261219-154704-684/30-fetch-corner.png 至 33-reload-corner.
 
 最终构建补测 loading/ordinary-dark-20261219-155407-254 和 loading/fetch-dark-20261219-155502-893，两项通过。配置刷新期间 36 个采样帧均无覆盖、空文件或预览消失。对照刷新前、刷新中和刷新后，Log、文件、详情和 Diff 区域像素差异为零。详见 loading/final-pixels.txt、verify-final-render.log。
 
+## 源码当前行 Git 追溯（2026-12-19）
+
+Windows Rebased 1.1.20（262.10968.SNAPSHOT），独立桌面 PlicoTestf554ebcc079c43ed884030d5730e405d、独立配置及临时 main 与本地 bare origin。截图均在 `artifacts/line-history/`。Alice 的 8be4382 新建四行无末尾换行的 `示例 file.rs`，Bob 的 b55bd6c 只改第二行。
+
+* `rb-start.png` 左侧项目树双击文件，右侧从 Log 切到源码（`rb-editor.png`）。右击第 2 行行号栏，首项 Annotate with Git Blame 未显示快捷键（`rb-entry.png`），开启后日期和作者在行号左侧，依次为 Alice、Bob、Alice、Alice（`rb-blame.png`）。未见单行开关。
+* 右击 Bob 可关闭注释、查看差异、前一版本或文件历史（`rb-ops.png`）。左击激活 Log 并选中 Update value，右上文件列表、右下提交信息随动（`rb-click.png`）。外部将 42 改成 43 并同步后重新打开文件，第 2 行注释留空，保留蓝色变更标记（`rb-change.png`）。精确焦点、键盘、加载、过滤、未保存和未跟踪场景在参考端未验证。
+* detachhead/rebased `ce76b45f93425c39f2a211f1174e6679c9ece0aa`（未认定与安装包同源构建）。`platform/vcs-impl/src/com/intellij/openapi/vcs/actions/{AnnotateToggleAction,AnnotationPresentation}.java` 将编辑行映射到已注释行并处理刷新，`platform/vcs-impl/testSrc/com/intellij/openapi/vcs/changes/AnnotateLineModificationDetailsTest.kt` 覆盖插入、删除、替换及不变行。`plugins/git4idea/backend/src/annotate/{GitAnnotationProvider,GitFileAnnotation}.java` 解析 Git porcelain，默认显示日期和作者。点击走 showAffectedPaths，按仓库与提交异步定位，另核对 `platform/vcs-log/impl/src/com/intellij/vcs/log/ui/actions/ShowCommitInLogAction.java` 的跳转身份。
+* Plico 映射到 project_view 的源码右键菜单及当前行信息、line_history 的按行只读查询和 editor_tabs 已有 Log 导航。按需求只显示当前行，附摘要，省去全文件常驻注释和其他 IDE 操作。用工作树单行 blame 和编辑器基线复验区分本地变化，不把未保存的行号直接映射到 HEAD。
+
+Windows Plico 同一临时工作树，见 `pl-tree.png`、`pl-source.png`、`pl-entry.png`、`pl-load.png`、`pl-blame.png`、`pl-click.png`。右击行号 2 自动定位当前行，命令位于编辑命令后、文件历史前，普通源码标题行另有 Git Blame 开关。加载后点击 Bob，Log 高亮 Update value，右侧文件与详情同步。输入后先显示未保存，自动保存后显示未提交，外部替换为 43 也不再显示 Bob（`pl-draft.png`、`pl-saved.png`、`pl-reloaded.png`）。与参考保留的差异是源码上方单行提示和明确的本地状态，日期用本地绝对时间，关闭或切换标签释放查询。未做像素级验收。
+
+用本地 bundle 在 legion-wsl 创建 bare 及克隆，Windows Git 隔离全局配置，未设信任例外。`ws-entry.png`、`ws-blame.png`、`ws-move.png`、`ws-click.png` 显示第 2 行 Bob、移到第 1 行 Alice、点击跳到 Add sample。`trace-24752.jsonl` 中两次移动对应的 WSL blame 为 8.59、11.26 ms，项目 30 秒兜底检查又触发一次当前行查询（9.71 ms）。这些是四行样本的单条命令时间，不含 250 ms 防抖、基线检查与渲染。未启用、预览独占或标签离开时没有行注释任务。
+
+复跑 `core --lib -E 'test(line_history)'`、`desktop -E 'test(line_history)'`。跨平台对照可设 `PLICO_LINE_FIXTURE` 指向上述四行样本，选填 `PLICO_LINE_SECOND_ROOT` 指向同历史的另一克隆，再运行 `core --lib --run-ignored only -E 'test(line_history::tests::reference_fixture)'`。校验两位作者、提交摘要、末行、单条分页及过滤命中与隐藏，双仓再按仓库和相同哈希核对全局分页。WSL 沿用只读连接，只新增固定参数、单路径、同起止行号的 blame。没有可用连接或遇到外部内容过滤器时不启动该查询。
+
+另一临时克隆的 `edge-state.png` 是未跟踪文件；`edge-annotated.png` → `edge-missing.png` → `edge-restored.png` 验证移走已跟踪文件后旧链接消失，编辑内容保留，恢复文件后重新显示 Alice。定向结果见 `final.log`、`desktop2.log`、`reload.log`。未在原生窗口触发断连、过滤或多仓翻页，后两项由核心测试覆盖。
+
 ## 工作树内容搜索（2026-12-19）
 
 实施前用独立 Windows 桌面 PlicoTest95e34ed5305b4274bc826e271795d991 核对 PID 17844，

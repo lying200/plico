@@ -246,6 +246,14 @@ impl Review {
         if !batch.changed() {
             return;
         }
+        if let Some(tab) = self.active_file_index().and_then(|i| self.file_tabs.get(i)) {
+            let file = tab.read(cx);
+            if let Ok(path) = file.root().join(&file.path).strip_prefix(root) {
+                if batch.baseline_changed() || batch.membership || batch.affects(path) {
+                    tab.update(cx, |file, cx| file.refresh_line_history(cx));
+                }
+            }
+        }
         // Capture membership before this event can start rediscovery. A child
         // event refreshes the parent's gitlink, never a path inside that link.
         if let Some(view) = &self.local_view {

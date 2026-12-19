@@ -1,3 +1,4 @@
+mod line_history;
 mod navigation;
 use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
@@ -8,6 +9,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
+pub use line_history::ShowLineCommit;
 use plico::{
     git::Cancel,
     i18n::t,
@@ -29,6 +31,7 @@ actions!(
         Expand,
         Collapse,
         ShowFileHistory,
+        ToggleLineHistory,
         ShowSelectionHistory,
         SaveFile,
         CollapseAll
@@ -844,6 +847,7 @@ pub struct FileTab {
     editing: Option<Entity<crate::editing::Editing>>,
     editing_subscriptions: Vec<Subscription>,
     changes: Option<Entity<crate::source_changes::SourceChanges>>,
+    line_history: Option<line_history::Annotation>,
     status: Notice,
     token: Cancel,
     generation: u64,
@@ -884,6 +888,7 @@ impl FileTab {
             editing: None,
             editing_subscriptions: Vec::new(),
             changes: None,
+            line_history: None,
             status: Notice::Label(""),
             token: Cancel::default(),
             generation: 0,
@@ -905,6 +910,7 @@ impl FileTab {
                 if s.editing.as_ref().is_some_and(|d| d.read(cx).edited) {
                     s.preview = false;
                 }
+                s.refresh_line_history(cx);
                 cx.notify();
             }));
         self.editing_subscriptions.push(
@@ -992,6 +998,9 @@ impl FileTab {
                                 .tooltip(t(mode.label()))
                                 .on_click(cx.listener(move |s, _, window, cx| {
                                     s.markdown_mode = mode;
+                                    if mode == crate::markdown_preview::Mode::Preview {
+                                        s.line_history = None;
+                                    }
                                     s.sync_markdown(cx);
                                     mode.save();
                                     if mode == crate::markdown_preview::Mode::Preview {
@@ -1135,6 +1144,7 @@ impl FileTab {
         }
     }
     pub fn deactivate(&mut self, cx: &mut Context<Self>) {
+        self.line_history = None;
         self.changes = None;
         // Retaining editor undo history must not retain an invisible preview's
         // parser and document subscription. attach_document rebuilds it on return.
@@ -1337,6 +1347,7 @@ impl Render for FileTab {
             .size_full()
             .bg(rgb(crate::ui_theme::color(cx, 0x18191a, 0xffffff)))
             .on_action(cx.listener(|s, _: &SaveFile, _, cx| s.save(cx)))
+            .on_action(cx.listener(|s, _: &ToggleLineHistory, w, cx| s.toggle_line_history(w, cx)))
             .on_action(cx.listener(|s, _: &ShowFileHistory, _, cx| s.history_requested(false, cx)))
             .on_action(
                 cx.listener(|s, _: &ShowSelectionHistory, _, cx| s.history_requested(true, cx)),
@@ -1348,8 +1359,26 @@ impl Render for FileTab {
                         .flex_shrink_0()
                         .px_3()
                         .gap_2()
-                        .child(self.path.to_string_lossy().into_owned())
-                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(self.path.to_string_lossy().into_owned()),
+                        )
+                        .when(self.viewer.is_some(), |v| {
+                            v.child(
+                                Button::new("line-history")
+                                    .ghost()
+                                    .small()
+                                    .selected(self.line_history.is_some())
+                                    .label("Git Blame")
+                                    .tooltip(t("Annotate Current Line with Git Blame"))
+                                    .on_click(
+                                        cx.listener(|s, _, w, cx| s.toggle_line_history(w, cx)),
+                                    ),
+                            )
+                        })
                         .child(
                             Button::new("reload-file")
                                 .ghost()
@@ -1365,6 +1394,12 @@ impl Render for FileTab {
                     .and_then(|d| crate::editing::Editing::error_banner(d, &self.documents, cx)),
             )
             .when_some(self.viewer.clone(), |v, viewer| {
+                let toggle_label = if self.line_history.is_some() {
+                    "Close Annotations"
+                } else {
+                    "Annotate Current Line with Git Blame"
+                };
+                let v = v.children(self.line_annotation(cx));
                 let source = div()
                     .id("source-file-editor")
                     .relative()
@@ -1384,12 +1419,13 @@ impl Render for FileTab {
                             .text_size(crate::ui_font::editor_size(cx)),
                     )
                     .children(self.changes.clone())
-                    .context_menu(|menu, _, _| {
+                    .context_menu(move |menu, _, _| {
                         menu.menu(t("Cut"), Box::new(gpui_kit::base::input::Cut))
                             .menu(t("Copy"), Box::new(gpui_kit::base::input::Copy))
                             .menu(t("Paste"), Box::new(gpui_kit::base::input::Paste))
                             .menu(t("Select All"), Box::new(gpui_kit::base::input::SelectAll))
                             .separator()
+                            .menu(t(toggle_label), Box::new(ToggleLineHistory))
                             .menu(t("Show History"), Box::new(ShowFileHistory))
                             .menu(
                                 t("Show History for Selection…"),

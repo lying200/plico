@@ -3,6 +3,33 @@ use crate::git::{Area, Change, Repository};
 use sha2::{Digest, Sha256};
 use std::{cell::Cell, os::windows::process::CommandExt};
 
+#[test]
+fn line_history_accepts_only_one_literal_line() {
+    let allowed = |range: &str, path: &str| {
+        request(
+            "/repo",
+            &[
+                "blame",
+                "--line-porcelain",
+                "--no-textconv",
+                "--encoding=UTF-8",
+                "-L",
+                range,
+                "--",
+                path,
+            ]
+            .map(OsStr::new),
+        )
+        .is_some()
+    };
+    assert!(allowed("123,123", "src/示例 file.rs"));
+    for range in ["0,0", "1,2", "+2,+2", "1", "/f/,/f/", "1,1,2"] {
+        assert!(!allowed(range, "file"));
+    }
+    for path in ["", "../other", "/file", ":(icase,literal)file", "a/./b"] {
+        assert!(!allowed("2,2", path));
+    }
+}
 thread_local! {
     pub(super) static MODE: Cell<char> = const { Cell::new('C') };
 }

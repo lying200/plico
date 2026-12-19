@@ -112,6 +112,19 @@ fn request(root: &str, args: &[&OsStr]) -> Option<Vec<u8>> {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        [
+            "blame",
+            "--line-porcelain",
+            "--no-textconv",
+            "--encoding=UTF-8",
+            "-L",
+            range,
+            "--",
+            path,
+        ] if range.split_once(',').is_some_and(|(a, b)| {
+            a == b && a.bytes().all(|c| c.is_ascii_digit()) && a.parse::<u32>().is_ok_and(|n| n > 0)
+        }) && !path.contains(':')
+            && path.split('/').all(|p| !matches!(p, "" | "." | "..")) => {}
         ["status", "--porcelain=v1", ..]
         | ["--no-literal-pathspecs", "status", "--porcelain=v1", ..]
         | ["diff" | "diff-tree", ..]

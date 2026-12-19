@@ -391,7 +391,7 @@ impl Review {
             generation,
             cx.spawn(async move |this, cx| {
                 let result = cx
-                    .background_spawn(async move { repo.details(&commit, &token) })
+                    .background_spawn(async move { repo.review_details(&commit, &token) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if !this.log_query.finish(generation) {

@@ -125,11 +125,13 @@ impl Project {
         if !path.is_dir() || !path.join(".git").exists() {
             return Err("The selected folder is not an initialized Git repository".into());
         }
-        let root =
-            crate::git::Repository::new(&path).text(&["rev-parse", "--show-toplevel"], cancel)?;
-        let root = Path::new(root.trim_end_matches(['\r', '\n']))
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
+        let root = crate::submodules::root_with(
+            &crate::git::Repository::new(&path),
+            crate::git::ReadMode::Review,
+            cancel,
+        )?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
         if root != path.canonicalize().map_err(|e| e.to_string())? {
             return Err("The selected folder is not a Git repository root".into());
         }

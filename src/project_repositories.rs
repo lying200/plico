@@ -1,7 +1,7 @@
 //! Project repository membership, separate from Git operation eligibility.
 //! Rebased 4aec352: VcsRepositoryManager and GitRepositoryManager (Apache-2.0).
 use crate::{
-    git::{Cancel, Repository},
+    git::{Cancel, ReadMode, Repository},
     submodules::{self, IndexState, Located},
 };
 use std::{collections::BTreeSet, path::PathBuf};
@@ -60,7 +60,7 @@ impl Mappings {
     }
 
     pub fn refresh(&mut self, token: &Cancel) -> Result<Repositories, String> {
-        let inventory = Repositories::from_registered(&self.registered, token)?;
+        let inventory = Repositories::scan(&self.registered, ReadMode::Review, token)?;
         let mut registered = self.registered.clone();
         let mut keys = registered
             .iter()
@@ -100,6 +100,16 @@ pub struct Repositories {
     pub errors: Vec<(PathBuf, String)>,
     pub submodules: Vec<SubmoduleRelation>,
 }
+fn root_key(path: PathBuf, mode: ReadMode) -> PathBuf {
+    #[cfg(windows)]
+    if matches!(mode, ReadMode::Review) && crate::git::wsl::location(&path).is_some() {
+        return crate::recent_projects::identity(&path).into();
+    }
+    #[cfg(not(windows))]
+    let _ = mode;
+    path
+}
+
 impl Repositories {
     pub fn discover(repo: &Repository, token: &Cancel) -> Result<Self, String> {
         // Preserve the existing single-project failure contract.
@@ -111,6 +121,9 @@ impl Repositories {
     /// through the same seam; initialized submodules are discovered beneath them.
     /// No ancestor-directory scan or common-dir identity deduplication.
     pub fn from_registered(registered: &[Repository], token: &Cancel) -> Result<Self, String> {
+        Self::scan(registered, ReadMode::Host, token)
+    }
+    fn scan(registered: &[Repository], mode: ReadMode, token: &Cancel) -> Result<Self, String> {
         if registered.len() > 4096 {
             return Err("Project repository count exceeds the supported size".into());
         }
@@ -121,7 +134,7 @@ impl Repositories {
             if token.cancelled() {
                 return Err("Cancelled".into());
             }
-            let root = submodules::worktree_root(repo, token).and_then(|path| {
+            let root = submodules::root_with(repo, mode, token).and_then(|path| {
                 let key = path.canonicalize().map_err(|e| e.to_string())?;
                 if key != repo.path.canonicalize().map_err(|e| e.to_string())? {
                     return Err("Registered repository path is not a Git worktree root".into());
@@ -135,7 +148,7 @@ impl Repositories {
                     continue;
                 }
             };
-            if !seen.insert(key) {
+            if !seen.insert(root_key(key, mode)) {
                 continue;
             }
             if remaining == 0 {
@@ -144,7 +157,7 @@ impl Repositories {
             remaining -= 1;
             let root = Repository::new(root);
             result.roots.push(root.clone());
-            result.visit(&root, token, &mut seen, &mut remaining, 0)?;
+            result.visit(&root, mode, token, &mut seen, &mut remaining, 0)?;
         }
         if token.cancelled() {
             return Err("Cancelled".into());
@@ -155,6 +168,7 @@ impl Repositories {
     fn visit(
         &mut self,
         parent: &Repository,
+        mode: ReadMode,
         token: &Cancel,
         seen: &mut BTreeSet<PathBuf>,
         remaining: &mut usize,
@@ -170,7 +184,7 @@ impl Repositories {
             ));
             return Ok(());
         }
-        let modules = match submodules::list(parent, token) {
+        let modules = match submodules::list_with(parent, mode, token) {
             Ok(modules) => modules,
             Err(error) => {
                 if token.cancelled() {
@@ -198,7 +212,7 @@ impl Repositories {
             // Conflicting gitlinks still identify a valid local repository.
             // Do not run update eligibility checks here: this is recovery.
             let path = parent.path.join(&module.path);
-            let child = match submodules::initialized_repository(parent, &module.path, token) {
+            let child = match submodules::locate_with(parent, &module.path, mode, token) {
                 Ok(Located::Initialized(child)) => child,
                 Ok(Located::Uninitialized { .. }) => {
                     self.submodules.push(SubmoduleRelation {
@@ -224,9 +238,9 @@ impl Repositories {
                         index: module.index.clone(),
                         initialized: true,
                     });
-                    if seen.insert(key) {
+                    if seen.insert(root_key(key, mode)) {
                         self.roots.push(child.clone());
-                        self.visit(&child, token, seen, remaining, depth + 1)?;
+                        self.visit(&child, mode, token, seen, remaining, depth + 1)?;
                     }
                 }
                 Err(error) => self.errors.push((path, error)),

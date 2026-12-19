@@ -42,7 +42,7 @@ impl Configuration {
     pub fn poll(&mut self, repo: &Repository, token: &Cancel, now: Instant) -> Result<(), String> {
         // One eligible root per interval, not per selection. Resolve external
         // ignore paths only when config changed or resolution previously failed.
-        let result = repo.read(
+        let result = repo.review_read(
             &[
                 OsStr::new("config"),
                 OsStr::new("--null"),

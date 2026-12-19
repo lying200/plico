@@ -46,6 +46,47 @@ history/GitLogUtil.java 按根建立 Log handler。changes/GitChangeUtils.java �
 身份，工作目录每次显式指定，不缓存命令结果。保留 Windows 原生仓库、普通 UNC、
 写操作、主机路径查询与专用流式消费者。无 UI、GPUI 或刷新策略调整。
 
+### WSL 仓库识别、分支和操作状态
+
+Windows 原生 Rebased 1.1.20（262.10968.SNAPSHOT），默认 legion-wsl 的独立临时
+review 工作树、同级 detached linked space 和本地 bare origin，未加所有权例外。
+证据在 artifacts/wsl-observe/。独立桌面、独立用户目录，按 PID 核对窗口。
+rb-untrusted.png 和 isolated/log/idea.log 显示默认 Windows Git 拒绝该 UNC，
+文件树可见但 Log 为空。仅在隔离的 IDE 指定发行版内的 Git，rb-linux.png
+显示 3 条提交，点击中间 Topic edit，右侧显示详情和文件。外部切换到 feature
+并提交后，rb-advance.png 仍为旧列表，提示收不到文件事件。执行 Synchronize
+后 rb-sync.png 显示 4 条。分别制造真实 merge 冲突、撤销再 rebase 冲突并同步，
+rb-merge.png 和 rb-rebase.png 中顶部依次显示 Merging feature 与 Rebasing feature，
+文件变红，变基时出现继续及中止按钮，Log 显示 detached HEAD。撤销后 rb-reset.png
+已回到 main，仍可见操作按钮。各阶段保留 Topic edit。未验证键盘、焦点及自动恢复。
+
+核对 detachhead/rebased ce76b45f93425c39f2a211f1174e6679c9ece0aa 的
+plugins/git4idea/backend/src 下 roots/GitRootChecker.java 检查本地 .git 并建议子模块，
+config/GitVcsApplicationSettings.java 存储 Git 路径。repo/GitRepositoryReader.kt
+按工作树读取 HEAD、合并、变基、拣选、还原和 sequencer 标记，变基另取 head-name。
+repo/GitRepositoryUpdater.kt 跟踪 HEAD、refs、packed-refs、reftable、配置、索引和
+操作目录，repo/GitRepositoryImpl.kt 后台更新并按变化通知。
+branch/GitBranchIncomingOutgoingManager.java 用 rev-list --count 比较上下游。
+Plico 在 project_repositories、branch_updates、operation_state 和 worktree_events
+复用既有只读连接与轮询，处理 UNC 事件缺失，保留原选择和 Windows 写操作检查。
+platform/vcs-log/impl/src/com/intellij/vcs/log/data/ContainingBranchesGetter.kt
+按根和提交请求包含分支并在引用变化时清理缓存。Plico pre-base.png 中 Topic edit
+已选中，但详情和包含分支仍报 Windows 所有权错误，顶部误显三项恢复操作。
+log_selection 与 containing_branches 只切换展示查询，写入前检查独立保留。
+
+同一仓库、同一独立桌面 PlicoTestObserve7e73c604，按 PID 验证窗口归属，
+Windows Git 禁用系统及全局配置，未设信任例外。1b1e54a 的 pre-trace.jsonl
+中 9 次引用观察和 10 次操作观察全部报错。pre-advance.png 仍显示旧列表，
+pre-merge.png 后来显示新提交，仍误显恢复入口。修后 post-base.png 中选中
+Topic edit，右侧显示 hello.txt 和包含分支，误报消失。外部修改期间未发送
+点击或刷新命令，post-advance.png 从 3 条增至 4 条，post-merge.png 显示正在合并
+feature 和冲突入口，post-rebase.png 显示 detached HEAD、正在变基 feature 及继续、
+中止按钮，post-reset.png 回到 main。选择和右侧详情保持。post-status.png 为随后
+点击 Commit 的干净工作树。PrintWindow 仅证明采样时的内容，自动观察另据
+post-trace.jsonl。16 次引用观察全部成功，中位 9.00 ms，12 次操作未变中位
+4.46 ms，含初次的 5 次变化中位 23.41 ms。以上为后台查询时间，非绘制延迟。
+现有 5 秒轮询与文件事件共同触发。未验证滚动、像素、键盘和实际写入。
+
 ### WSL 只读执行范围
 
 * src/git/wsl.rs 仅供显式 review_read、review_head 及 HEAD 可达性遍历使用。
@@ -63,10 +104,18 @@ history/GitLogUtil.java 按根建立 Log handler。changes/GitChangeUtils.java �
 * 原 command、operation_command、operation_process 和 read_stream_input 保持不变。
   src/rollback_operation.rs 为回滚准备显式选择 Host。普通 local_changes 仍供子模块、
   sequencer 等宿主调用，写操作的 HEAD/浅克隆复验、凭据及操作队列未切换。
-  设置查询、仓库发现、editor_directory 恢复检查、shallow 文件定位、ignored、
-  独立引用轮询、拓扑和其他专用流仍可能启动 Windows Git。Windows Git 对该 UNC 的
-  所有权检查仍适用，程序不会自动添加 safe.directory。Linux 绝对路径的 linked
-  worktree 能否被宿主发现或写入不属于此增量。
+* Mappings、项目树打开、项目 Log、引用与浅边界、配置变动、恢复记录定位和
+  操作观察使用 Review。Linux 返回的绝对路径只映射回请求的发行版，别名共享
+  观察身份，Linux 路径区分大小写。每轮在 Linux Git 验证目录后，批量 lstat
+  工作树的 11 个标记。变化时读取操作和冲突并复验，未变时不逐项跨 UNC。
+  标记内容、恢复文件、浅边界及忽略文件仍由文件 API 读取。仅计算本地跟踪差额，
+  WSL 不做后台远程探测。工作树管理、ignored、拓扑与部分专用流仍走宿主。
+  host-git.jsonl 中改写提交说明的准备检查和会写入本机记录的一次性浅克隆提示
+  仍受 Windows 所有权保护。写操作不复用观察结果授权，不添加 safe.directory。
+  旧版项目键折叠 Linux 大小写，也区分两种 UNC 别名。已有多根映射可能需要
+  重新发现。若旧记录首根仅大小写不同，拒绝合并和覆盖，避免加载另一工作树。
+  每个子进程用 GIT_CEILING_DIRECTORIES 限制探测范围。空的 .git 目录仍可能让
+  Git 找到父仓库，artifacts/wsl-observe/ceil.log 记录限制前后退出码 0 和 128。
 
 ### 协议、资源和配置差异
 
@@ -76,7 +125,8 @@ include_str! 嵌入，无落盘安装、服务、shell、登录脚本或用户 s
 包括 /run/current-system/sw/bin 以兼容本机 Nix。仅默认非 root 身份，握手校验非零
 UID，单进程同时最多一个串行连接，切换发行版销毁旧连接，不接受逐请求指定身份。
 会话期间默认用户若在外部变更，需等重连才会重新解析。首次握手前缺少 WSL、
-Python 或 Git 等不可用情况沿用宿主查询。超时、取消、发送后断链、Git 错误和输出
+Python 或 Git 等不可用情况沿用宿主查询，同一发行版握手失败后 30 秒再试。
+超时、取消、发送后断链、Git 错误和输出
 超限均不重放；下个独立请求可重建连接。未部署完整 IJent、通用文件服务或结果缓存。
 
 src/git/wsl_bridge.py 只收有界 UTF-8 JSON 路径与参数数组，每次重新启动 Git。
@@ -117,6 +167,22 @@ conhost 约 7.8 MiB。各进程分列，不合计共享页，不含 GPU、WSL VM
 关闭该测试窗口进程后，以上四个 PID 均已退出。没有证据将先前桌面闪窗归因于某一进程。
 
 PowerShell 7.2+，PATH 需有仓库工具链和 Windows Git，WSL 内需有 Git 与 Python 3。
+无需所有权例外时运行
+`pwsh -NoProfile -File .\tools\test-wsl.ps1 -Distro legion-wsl -NoTrust`。
+此模式隔离系统及全局配置，要求 Windows Git 明确拒绝临时 UNC，并以
+GIT_TEST_ASSUME_DIFFERENT_OWNER 验证 Linux Git 的拒绝，不变更实际所有者。
+仅在测试子进程内将 PATH 指向 /dev/null 模拟 Python 不可用。确认 PE 子系统后运行用例。
+artifacts/wsl-live/d11a45d228414e2a8daba16e381f583a.log 记录 6 项通过。
+同一 4096 文件、121 提交、76 处变化的临时仓库，References::read 三轮轮换。
+Windows Git 三次拒绝访问，不以错误响应比较速度。按次 WSL 中位 672.158 ms，
+复用中位 9.595 ms，首次含握手 342.727 ms。两路每轮解析结果相等，序列化后
+518 字节，SHA-256 一致。复用组 UID 1000、PID 1690904 未变，含并行构建负载。
+另测 5 根、含空格中文路径、浅子模块、空 .git、同提交切分支、未提交分支改名、
+上下游各差 1、冲突解决与撤销变基。状态变化共用 PID 1690726。生命周期用例中
+读取 100 条、变更与补丁后 Linux 代理 /proc/status 的 VmRSS 为 16288 KiB，
+不含 Git 子进程、Windows、虚拟机及 GPU。取消、超时、断链和退出回收均通过。
+
+下面的旧性能基线模式单独对临时根设置进程级例外，便于核对三路成功响应。
 用 pwsh -NoProfile -File .\tools\test-wsl.ps1 -Distro legion-wsl 复跑。
 入口创建独立桌面和私有临时仓库，Windows 子进程使用 CREATE_NO_WINDOW，
 tools/wsl_fixture.py 用本地 bare remote、关闭自动换行和文件模式比较，按管道生命周期

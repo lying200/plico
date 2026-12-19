@@ -435,7 +435,11 @@ fn read_impl(
         if token.cancelled() {
             return Err("Cancelled".into());
         }
-        let root = match crate::submodules::worktree_root(&query.repository, token) {
+        let root = match crate::submodules::root_with(
+            &query.repository,
+            crate::git::ReadMode::Review,
+            token,
+        ) {
             Ok(root) => root,
             Err(error) => {
                 Arc::make_mut(&mut result.scope)

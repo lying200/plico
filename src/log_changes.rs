@@ -114,7 +114,7 @@ pub fn load(
         }
         changes.extend(files);
     }
-    if repo.shallow_boundaries(token)? != shallow {
+    if repo.review_boundaries(token)? != shallow {
         return Err("Shallow history changed; reload the Log selection".into());
     }
     let files = crate::combined_changes::zip_changes(changes)?;

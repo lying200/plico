@@ -10,8 +10,8 @@ pub(super) struct GitPaths {
 impl GitPaths {
     pub fn read(repo: &Repository, token: &Cancel) -> Result<Self, String> {
         Ok(Self {
-            directory: repo.editor_directory(token)?,
-            common: repo.operation_key(token)?,
+            directory: repo.review_directory(token)?,
+            common: repo.common_directory(crate::git::ReadMode::Review, token)?,
         })
     }
     pub fn directories(&self) -> [&Path; 2] {

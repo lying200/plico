@@ -87,6 +87,24 @@ fn roots_and_argument_boundaries() {
         &["reset", "--hard"],
         &["symbolic-ref", "HEAD", "refs/heads/main"],
         &["rev-parse", "--git-path", "index"],
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "../config",
+        ],
+        &["rev-list", "--count", "--objects", "--"],
+        &["config", "--add", "safe.directory", "*"],
+        &[
+            "config",
+            "--null",
+            "--list",
+            "--includes",
+            "--file",
+            "../config",
+        ],
+        &["ls-files", "--unmerged", "-z", "--recurse-submodules"],
+        &["@operation-markers", "../other"],
         &["diff", "--", r"..\other"],
         &["diff", "--output=foo", "--"],
     ] {
@@ -140,8 +158,21 @@ fn identity() -> (u32, u32) {
         .expect("WSL unexpectedly fell back")
         .identity
 }
+pub(super) fn simulate_environment(command: &mut Command) {
+    match MODE.get() {
+        'X' => {
+            command.arg("PATH=/dev/null");
+        }
+        'U' => {
+            command.arg("GIT_TEST_ASSUME_DIFFERENT_OWNER=1");
+        }
+        _ => {}
+    }
+}
+
 fn reset() {
     SLOT.lock().unwrap().take();
+    UNAVAILABLE.lock().unwrap().take();
 }
 fn patch(repo: &Repository, token: &Cancel) -> String {
     repo.patch(
@@ -242,6 +273,18 @@ fn live_comparison() {
 
 #[test]
 fn linux_names_cannot_become_windows_paths() {
+    let root = [
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "-r",
+        "--name-status",
+        "-z",
+        "--",
+    ]
+    .map(OsStr::new);
+    assert!(validate_paths(&root, b"A\0a\\b\0").is_err());
+    assert!(validate_paths(&["diff", "--", "--name-status"].map(OsStr::new), b"patch").is_ok());
     for data in [
         b"?? ..\\bad\0".as_slice(),
         b"R  normal\0old:stream\0",
@@ -334,6 +377,303 @@ fn live_roots_and_boundaries() {
     );
     assert_eq!(repo.review_head(&token).unwrap(), main);
     assert_ne!(identity(), id);
+    reset();
+}
+
+#[test]
+fn review_paths_and_commands_stay_in_the_distribution() {
+    let path = Path::new(r"\\wsl$\Demo\work\A");
+    let id = crate::recent_projects::identity;
+    assert_eq!(
+        id(path),
+        id(Path::new(r"\\?\UNC\wsl.localhost\demo\work\A"))
+    );
+    assert_ne!(id(path), id(Path::new(r"\\wsl$\demo\work\a")));
+    assert_ne!(id(path), id(Path::new(r"\\wsl$\other\work\A")));
+    assert_eq!(
+        unc_path(path, "/tmp/中文 linked").unwrap(),
+        Path::new(r"\\wsl$\Demo\tmp\中文 linked")
+    );
+    for bad in [
+        "",
+        "relative",
+        "//host/share",
+        "/../other",
+        "/C:/other",
+        "/tmp\\other",
+        "/tmp/name.",
+        "/tmp/name\n",
+    ] {
+        assert!(unc_path(path, bad).is_err());
+    }
+    for bad in [
+        &["config", "--add", "safe.directory", "*"][..],
+        &["branch", "-D", "topic"],
+        &["rev-list", "--count", "--all", "--"],
+        &["show", "HEAD"],
+        &["@operation-markers", "/other"],
+        &["ls-files", "--stage", "-z", "--", "../file"],
+    ] {
+        assert!(request("/work", &bad.iter().map(OsStr::new).collect::<Vec<_>>()).is_none());
+    }
+    assert!(
+        validate_paths(
+            &["ls-files", "--unmerged", "-z"].map(OsStr::new),
+            b"100644 abc 2\t..\\bad\0"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+#[ignore = "tools/test-wsl.ps1 -NoTrust"]
+fn no_trust_missing_runtime_and_linux_ownership() {
+    let repo = fixture();
+    let token = Cancel::default();
+    reset();
+    MODE.set('X');
+    let err = repo.review_directory(&token).unwrap_err();
+    assert!(err.contains("dubious ownership"), "{err}");
+    let failed = UNAVAILABLE.lock().unwrap().clone().unwrap();
+    MODE.set('C');
+    assert!(repo.review_directory(&token).is_err());
+    assert_eq!(UNAVAILABLE.lock().unwrap().as_ref(), Some(&failed));
+    assert!(SLOT.lock().unwrap().is_none());
+    reset();
+    MODE.set('U');
+    let err = crate::operation_state::Observation::read(&repo, &token).unwrap_err();
+    assert!(
+        err.contains("dubious ownership")
+            && err.contains("/tmp/plico-live-")
+            && !err.contains("wsl.localhost"),
+        "{err}"
+    );
+    let id = identity();
+    assert!(crate::branch_updates::References::read(&repo, &token).is_err());
+    assert_eq!(identity(), id);
+    println!(
+        "Missing python3: host denied fallback, retry throttled. Linux Git denied foreign ownership {id:?}"
+    );
+    reset();
+    MODE.set('C');
+}
+
+#[test]
+#[ignore = "tools/test-wsl.ps1 -NoTrust"]
+fn no_trust_reference_comparison() {
+    use crate::branch_updates::References;
+    reset();
+    let repo = fixture();
+    let token = Cancel::default();
+    let started = Instant::now();
+    let first = References::read(&repo, &token).unwrap();
+    let connection = identity();
+    println!(
+        "references first including handshake {connection:?} {:.3} ms",
+        started.elapsed().as_secs_f64() * 1000.
+    );
+    let mut expected = None;
+    for (round, order) in ["ABC", "BCA", "CAB"].iter().enumerate() {
+        for mode in order.chars() {
+            MODE.set(mode);
+            let start = Instant::now();
+            let result = References::read(&repo, &token);
+            let elapsed = start.elapsed().as_secs_f64() * 1000.;
+            if mode == 'A' {
+                let error = result.unwrap_err();
+                assert!(error.contains("dubious ownership"), "{error}");
+                println!("references {round} A denied {elapsed:.3} ms");
+                continue;
+            }
+            let refs = result.unwrap();
+            assert_eq!(refs, first);
+            let data = format!("{refs:?}");
+            let hash = format!("{:x}", Sha256::digest(data.as_bytes()));
+            println!(
+                "references {round} {mode} ok {elapsed:.3} ms {} {hash}",
+                data.len()
+            );
+            assert_eq!(expected.get_or_insert(hash.clone()), &hash);
+            assert_eq!(identity(), connection);
+        }
+    }
+    MODE.set('C');
+    reset();
+}
+
+#[test]
+#[ignore = "tools/test-wsl.ps1 -NoTrust"]
+fn no_trust_discovery_and_host_boundary() {
+    use crate::project_repositories::Mappings;
+
+    reset();
+    let token = Cancel::default();
+    let repo = fixture();
+    assert!(std::env::var_os("GIT_CONFIG_COUNT").is_none());
+    let denied = |error: String| {
+        assert!(error.contains("dubious ownership"), "{error}");
+        println!("host Git: {}", error.lines().next().unwrap());
+    };
+    denied(repo.editor_directory(&token).unwrap_err());
+    denied(repo.operation_state(&token).unwrap_err());
+    denied(repo.operation_key(&token).unwrap_err());
+    assert!(SLOT.lock().unwrap().is_none());
+
+    let base = repo.path.parent().unwrap();
+    let roots = [
+        repo.clone(),
+        Repository::new(base.join("观察 main")),
+        Repository::new(base.join("中文 merge-test")),
+        Repository::new(base.join("中文 rebase-test")),
+        Repository::new(base.join("unborn")),
+    ];
+    let mut mappings = Mappings::new(roots.to_vec());
+    let inventory = mappings.refresh(&token).unwrap();
+    assert!(inventory.errors.is_empty(), "{:?}", inventory.errors);
+    assert_eq!(inventory.roots.len(), roots.len());
+    let parent = Repository::new(base.join("parent"));
+    let stale = Repository::new(parent.path.join("stale"));
+    assert!(stale.review_head(&token).is_err());
+    assert!(crate::operation_state::Observation::read(&stale, &token).is_err());
+    let children = Mappings::new(vec![parent]).refresh(&token).unwrap();
+    assert!(children.errors.is_empty(), "{:?}", children.errors);
+    assert_eq!(children.roots.len(), 2);
+    assert!(children.submodules[0].initialized);
+    let child = &children.roots[1];
+    assert!(child.path.ends_with("模块 path"));
+    let shallow = child.snapshot(None, 10, None, &token).unwrap();
+    assert_eq!(shallow.commits.len(), 1);
+    assert!(shallow.shallow && shallow.commits[0].shallow_boundary);
+    println!("Discovered nested gitlink and shallow boundary");
+    for (actual, expected) in inventory.roots.iter().zip(&roots) {
+        assert_eq!(
+            location(&actual.path).unwrap(),
+            location(&expected.path).unwrap()
+        );
+    }
+    let id = identity();
+    let nested = Repository::new(repo.path.join("src"));
+    let alias = Repository::new(repo.path.to_str().unwrap().replace("wsl.localhost", "wsl$"));
+    let project = crate::project_files::Project::new(base).unwrap();
+    let selected = project
+        .repository_at(Path::new("中文 merge-test"), &token)
+        .unwrap();
+    assert_eq!(location(&selected), location(&roots[2].path));
+    let mixed = Mappings::new(vec![nested.clone(), alias, repo.clone()])
+        .refresh(&token)
+        .unwrap();
+    assert_eq!(mixed.errors.len(), 1);
+    assert_eq!(mixed.errors[0].0, nested.path);
+    assert_eq!(mixed.roots.len(), 1);
+    assert_eq!(location(&mixed.roots[0].path), location(&repo.path));
+    assert!(nested.review_head(&token).is_err());
+    assert!(repo.review_head(&token).unwrap().is_some());
+    denied(repo.operation_state(&token).unwrap_err());
+    assert_eq!(identity(), id);
+    println!(
+        "Linux uid/pid {id:?}: discovered {} roots, rejected nested registration",
+        roots.len()
+    );
+    reset();
+}
+
+#[test]
+#[ignore = "tools/test-wsl.ps1 -NoTrust"]
+fn no_trust_observe_worktree_transitions() {
+    use crate::{
+        branch_updates::{HistoryObservation, References},
+        operation_inspection::Inspection,
+        operation_state::{Observation, Operation, observe},
+    };
+    reset();
+    let token = Cancel::default();
+    let repo = fixture();
+    let base = repo.path.parent().unwrap();
+    let main = Repository::new(base.join("观察 main"));
+    let unborn = Repository::new(base.join("unborn"));
+    let merge = Repository::new(base.join("中文 merge-test"));
+    let rebase = Repository::new(base.join("中文 rebase-test"));
+    let history = |root: &Repository, branch: Option<&str>| {
+        let refs = References::read(root, &token).unwrap();
+        assert_eq!(refs.branch.as_deref(), branch);
+        let baseline = root.history_inputs(&token).unwrap().observation().unwrap();
+        assert_eq!(baseline.references, refs);
+        assert_eq!(baseline, HistoryObservation::read(root, &token).unwrap());
+        refs
+    };
+    let initial = history(&main, Some("main"));
+    let id = identity();
+    let counts = initial.counts(&main, &token).unwrap();
+    assert_eq!((counts.incoming, counts.outgoing), (1, 1));
+    assert!(initial.head.is_some());
+    let empty = history(&unborn, Some("main"));
+    assert!(empty.head.is_none());
+    let merging = history(&merge, Some("merge-test"));
+    let rebasing = history(&rebase, None);
+    let inspect = |root: &Repository, previous: Option<&Observation>| {
+        let inspection = Inspection::read(root, &token);
+        let state = inspection.state.unwrap();
+        assert_eq!(inspection.recovery.flags(), (false, false, false));
+        let (key, observed) = observe(root, previous, &token).unwrap().unwrap();
+        assert_eq!(observed, state);
+        assert!(observe(root, Some(&key), &token).unwrap().is_none());
+        (key, state)
+    };
+    for root in [&main, &unborn] {
+        let (_, state) = inspect(root, None);
+        assert_eq!(state.operation, Operation::None);
+        assert!(!state.detached);
+        assert!(state.conflicts.is_empty());
+    }
+    let (merge_key, merge_state) = inspect(&merge, None);
+    let (rebase_key, rebase_state) = inspect(&rebase, None);
+    assert_eq!(merge_state.operation, Operation::Merge);
+    assert!(!merge_state.detached);
+    assert_eq!(rebase_state.operation, Operation::RebaseMerge);
+    assert!(rebase_state.detached);
+    assert_eq!(rebase_state.rebase_branch.as_deref(), Some("rebase-test"));
+    for state in [&merge_state, &rebase_state] {
+        assert_eq!(state.conflicts, [PathBuf::from("冲突 file.txt")]);
+    }
+    assert_eq!(identity(), id);
+    println!("Linux uid/pid {id:?}: incoming/outgoing 1/1, unborn, merge and rebase conflicts");
+
+    // Signal only this fixture's owner. It completes real Git operations before
+    // publishing the acknowledgement, independent of the review connection.
+    let control = base.join("observe");
+    assert_eq!(
+        std::fs::read_to_string(control.join("ready")).unwrap(),
+        location(base).unwrap().1
+    );
+    std::fs::File::create_new(control.join("advance")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !control.join("advanced").try_exists().unwrap() {
+        assert!(
+            Instant::now() < deadline,
+            "Timed out waiting for the WSL fixture"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let switched = history(&main, Some("same-oid"));
+    assert_eq!(switched.head, initial.head);
+    assert_ne!(switched, initial);
+    let renamed = history(&unborn, Some("renamed"));
+    assert!(renamed.head.is_none());
+    assert_ne!(renamed, empty);
+    assert_eq!(history(&merge, Some("merge-test")).head, merging.head);
+    let (_, resolved) = inspect(&merge, Some(&merge_key));
+    assert_eq!(resolved.operation, Operation::Merge);
+    assert!(resolved.conflicts.is_empty());
+    assert_ne!(history(&rebase, Some("rebase-test")).head, rebasing.head);
+    let (_, aborted) = inspect(&rebase, Some(&rebase_key));
+    assert_eq!(aborted.operation, Operation::None);
+    assert!(!aborted.detached);
+    assert!(aborted.rebase_branch.is_none());
+    assert!(aborted.conflicts.is_empty());
+    assert_eq!(identity(), id);
+    println!(
+        "Linux uid/pid {id:?}: same-OID switch, unborn rename, merge resolution and rebase abort"
+    );
     reset();
 }
 

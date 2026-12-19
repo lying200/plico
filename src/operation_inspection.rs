@@ -21,7 +21,7 @@ impl RecoveryPresence {
         revert_saved: true,
     };
     pub fn read(repo: &Repository, token: &Cancel) -> Self {
-        match repo.editor_directory(token) {
+        match repo.review_directory(token) {
             Ok(directory) => Self::read_at(&directory, token),
             Err(_) => Self::UNKNOWN,
         }
@@ -53,15 +53,15 @@ pub struct Inspection {
 }
 impl Inspection {
     pub fn read(repo: &Repository, token: &Cancel) -> Self {
-        let directory = match repo.editor_directory(token) {
+        let directory = match repo.review_directory(token) {
             Ok(directory) => directory,
             Err(error) => return Self::unknown(error),
         };
-        let state = repo.operation_state_in(&directory, token);
+        let state = repo.review_operation_state(&directory, token);
         let recovery = RecoveryPresence::read_at(&directory, token);
         // Git commands still resolve through the repository root. Reject a
         // changed .git indirection rather than publish mixed worktree inputs.
-        match repo.editor_directory(token) {
+        match repo.review_directory(token) {
             Ok(current) if current == directory => Self { state, recovery },
             Ok(_) => {
                 Self::unknown("Repository directory changed while inspecting operations".into())

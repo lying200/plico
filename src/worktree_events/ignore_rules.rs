@@ -41,6 +41,42 @@ fn resolve_paths(repo: &Repository, token: &Cancel) -> Result<Vec<PathBuf>, Stri
         .unwrap_or_else(|| "~/.config/git/ignore".into());
     // Git owns tilde expansion and config precedence, including an explicitly
     // empty value. NUL termination preserves whitespace and newlines in paths.
+    #[cfg(windows)]
+    if crate::git::wsl::location(&repo.path).is_some() {
+        // The isolated bridge has no HOME or XDG_CONFIG_HOME. A configured
+        // Linux path must never be treated as a Windows drive or UNC share.
+        let args = [
+            "config",
+            "--null",
+            "--path",
+            "--default",
+            "",
+            "--get",
+            "core.excludesfile",
+        ]
+        .map(OsStr::new);
+        if let Some(result) = crate::git::wsl::query(&repo.path, &args, token) {
+            let bytes = result?.data()?;
+            let value = bytes
+                .strip_suffix(&[0])
+                .ok_or("Missing ignore path terminator")?;
+            let mut paths = vec![
+                repo.common_directory(crate::git::ReadMode::Review, token)?
+                    .join("info/exclude"),
+            ];
+            if !value.is_empty() {
+                let value = std::str::from_utf8(value).map_err(|_| "Invalid WSL ignore path")?;
+                let (_, root) = crate::git::wsl::location(&repo.path).unwrap();
+                let absolute = if value.starts_with('/') {
+                    value.to_owned()
+                } else {
+                    format!("{root}/{value}")
+                };
+                paths.push(crate::git::wsl::unc_path(&repo.path, &absolute)?);
+            }
+            return Ok(paths);
+        }
+    }
     let bytes = repo.read(
         &[
             OsStr::new("config"),

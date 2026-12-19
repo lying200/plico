@@ -31,12 +31,26 @@ impl HistoryInputs {
             refs.push('\n');
         }
         Ok(crate::branch_updates::HistoryObservation::from_parts(
-            crate::branch_updates::References::from_records(refs, self.head.clone()),
+            crate::branch_updates::References::from_records(
+                refs,
+                self.head.clone(),
+                self.branch.clone(),
+            ),
             self.shallow.clone(),
         ))
     }
 }
 impl Repository {
+    pub(crate) fn observed_head(&self, token: &Cancel) -> Result<Option<String>> {
+        #[cfg(windows)]
+        if super::wsl::location(&self.path).is_some() {
+            return self.review_head(token);
+        }
+        Ok(self
+            .text(&["rev-parse", "--verify", "HEAD"], token)
+            .ok()
+            .map(|v| v.trim().to_owned()))
+    }
     pub(crate) fn history_inputs(&self, token: &Cancel) -> Result<HistoryInputs> {
         self.review_text(&["rev-parse", "--git-dir"], token)?;
         let refs = self.review_text(&[
@@ -45,18 +59,13 @@ impl Repository {
             "refs/heads", "refs/remotes", "refs/tags", "refs/replace",
         ], token)?;
         let remotes = self.review_text(&["remote"], token)?;
-        let head = self
-            .review_text(&["rev-parse", "--verify", "HEAD"], token)
-            .ok()
-            .map(|v| v.trim().to_owned());
+        let head = self.observed_head(token)?;
         // No HEAD=* row exists on an unborn branch. Preserve symbolic HEAD as
         // an independent input rather than misclassifying it as detached.
         let branch = self
-            .review_text(&["symbolic-ref", "--quiet", "HEAD"], token)
-            .ok()
-            .and_then(|v| v.trim_end().strip_prefix("refs/heads/").map(str::to_owned));
-        let shallow = self.review_text(&["rev-parse", "--is-shallow-repository"], token)?;
-        let shallow = self.boundaries(shallow.trim() == "true", token)?;
+            .review_branch(token)?
+            .and_then(|v| v.strip_prefix("refs/heads/").map(str::to_owned));
+        let shallow = self.review_boundaries(token)?;
         if token.cancelled() {
             return Err("Cancelled".into());
         }

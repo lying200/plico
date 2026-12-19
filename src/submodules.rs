@@ -1,7 +1,7 @@
 //! Direct submodule inventory, informed by Rebased 4aec352 GitModulesFileReader
 //! and GitSubmodule.getDirectSubmodules (Apache-2.0). Git parses its own config;
 //! the index supplies gitlink identities, including unresolved merge stages.
-use crate::git::{Cancel, Repository, is_oid, path_from_bytes};
+use crate::git::{Cancel, ReadMode, Repository, is_oid, path_from_bytes};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -27,7 +27,14 @@ pub enum IndexState {
 /// Read direct declarations only. Nested repositories and working contents are
 /// deliberately not opened until requested by the operation/UI.
 pub fn list(repo: &Repository, token: &Cancel) -> Result<Vec<Module>, String> {
-    let root = worktree_root(repo, token)?;
+    list_with(repo, ReadMode::Host, token)
+}
+pub(crate) fn list_with(
+    repo: &Repository,
+    mode: ReadMode,
+    token: &Cancel,
+) -> Result<Vec<Module>, String> {
+    let root = root_with(repo, mode, token)?;
     let config = root.join(".gitmodules");
     let repo = Repository::new(root);
     match std::fs::symlink_metadata(&config) {
@@ -38,14 +45,18 @@ pub fn list(repo: &Repository, token: &Cancel) -> Result<Vec<Module>, String> {
         }
         Ok(_) => {}
     }
-    let raw = repo.read(
+    let raw = mode.read(
+        &repo,
         &[
             OsStr::new("config"),
             OsStr::new("--no-includes"),
             OsStr::new("--null"),
             OsStr::new("--list"),
             OsStr::new("--file"),
-            config.as_os_str(),
+            match mode {
+                ReadMode::Host => config.as_os_str(),
+                ReadMode::Review => OsStr::new(".gitmodules"),
+            },
         ],
         token,
     )?;
@@ -71,6 +82,18 @@ pub fn list(repo: &Repository, token: &Cancel) -> Result<Vec<Module>, String> {
         let value = &entry[separator + 1..];
         let declaration = declarations.entry(name.into()).or_default();
         if field == "path" {
+            #[cfg(windows)]
+            if matches!(mode, ReadMode::Review)
+                && crate::git::wsl::location(&repo.path).is_some()
+                && value.split(|b| *b == b'/').any(|s| {
+                    s.is_empty()
+                        || s.contains(&b'\\')
+                        || s.contains(&b':')
+                        || matches!(s.last(), Some(b'.' | b' '))
+                })
+            {
+                return Err("Invalid WSL submodule path".into());
+            }
             let path = path_from_bytes(value)?;
             if !relative(&path) {
                 return Err("Invalid submodule path".into());
@@ -124,7 +147,7 @@ pub fn list(repo: &Repository, token: &Cancel) -> Result<Vec<Module>, String> {
             size += cost;
             offset += 1;
         }
-        let raw = repo.read(&args, token)?;
+        let raw = mode.read(&repo, &args, token)?;
         for entry in raw.split(|b| *b == 0).filter(|v| !v.is_empty()) {
             let Some(separator) = entry.iter().position(|b| *b == b'\t') else {
                 return Err("Invalid index record".into());
@@ -151,7 +174,15 @@ fn relative(path: &Path) -> bool {
 }
 
 pub(crate) fn worktree_root(repo: &Repository, token: &Cancel) -> Result<PathBuf, String> {
-    let raw = repo.read(
+    root_with(repo, ReadMode::Host, token)
+}
+pub(crate) fn root_with(
+    repo: &Repository,
+    mode: ReadMode,
+    token: &Cancel,
+) -> Result<PathBuf, String> {
+    let raw = mode.read(
+        repo,
         &[OsStr::new("rev-parse"), OsStr::new("--show-toplevel")],
         token,
     )?;
@@ -186,10 +217,18 @@ pub(crate) fn initialized_repository(
     path: &Path,
     token: &Cancel,
 ) -> Result<Located, String> {
+    locate_with(repo, path, ReadMode::Host, token)
+}
+pub(crate) fn locate_with(
+    repo: &Repository,
+    path: &Path,
+    mode: ReadMode,
+    token: &Cancel,
+) -> Result<Located, String> {
     if !relative(path) {
         return Err("Invalid submodule path".into());
     }
-    let root = worktree_root(repo, token)?;
+    let root = root_with(repo, mode, token)?;
     let project = crate::project_files::Project::new(&root).map_err(|e| format!("{e:?}"))?;
     let directory = project
         .resolve_missing(path, token)
@@ -217,7 +256,7 @@ pub(crate) fn initialized_repository(
         Ok(_) => {}
     }
     let child = Repository::new(&directory);
-    let actual = worktree_root(&child, token)?
+    let actual = root_with(&child, mode, token)?
         .canonicalize()
         .map_err(|e| e.to_string())?;
     if actual != directory.canonicalize().map_err(|e| e.to_string())? {

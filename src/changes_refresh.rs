@@ -65,7 +65,7 @@ impl ChangesRefresh {
                             None => Snapshot::load(&repo, &token)?,
                         };
                         let recovery =
-                            commit_recovery::pending(&repo.editor_directory(&token)?)?.is_some();
+                            commit_recovery::pending(&repo.review_directory(&token)?)?.is_some();
                         let ignored = if show_ignored {
                             plico::local_changes::ignored(&repo, &token)?
                         } else {

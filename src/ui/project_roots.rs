@@ -187,7 +187,7 @@ impl ProjectRoots {
                         .into_iter()
                         .flat_map(|members| members.roots.iter())
                         .filter_map(|repo| {
-                            repo.is_shallow(&token)
+                            repo.review_is_shallow(&token)
                                 .ok()
                                 .map(|value| (repo.path.clone(), value))
                         })

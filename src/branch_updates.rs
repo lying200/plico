@@ -42,7 +42,7 @@ impl HistoryObservation {
     pub fn read(repo: &Repository, token: &Cancel) -> Result<Self> {
         Ok(Self {
             references: References::read(repo, token)?,
-            shallow: repo.shallow_boundaries(token)?,
+            shallow: repo.review_boundaries(token)?,
         })
     }
     pub fn is_shallow(&self) -> bool {
@@ -81,20 +81,23 @@ impl References {
         // Replacement objects can change history and details without moving
         // HEAD or ordinary branch/tag refs. They invalidate the observation,
         // but never become displayed branches or incoming/outgoing targets.
-        let refs=repo.text(&["for-each-ref", "--format=%(refname)%09%(objectname)%09%(HEAD)%09%(upstream)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(push)","refs/heads","refs/remotes","refs/tags","refs/replace"],token)?;
-        let head = repo
-            .text(&["rev-parse", "--verify", "HEAD"], token)
-            .ok()
-            .map(|s| s.trim().to_owned());
+        let refs=repo.review_text(&["for-each-ref", "--format=%(refname)%09%(objectname)%09%(HEAD)%09%(upstream)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(push)","refs/heads","refs/remotes","refs/tags","refs/replace"],token)?;
+        let head = repo.observed_head(token)?;
+        let unborn = if head.is_none() {
+            repo.review_branch(token)?
+                .and_then(|v| v.strip_prefix("refs/heads/").map(str::to_owned))
+        } else {
+            None
+        };
         if token.cancelled() {
             trace.outcome("cancelled");
             return Err("Cancelled".into());
         }
-        let references = Self::from_records(refs, head);
+        let references = Self::from_records(refs, head, unborn);
         trace.outcome("ok");
         Ok(references)
     }
-    pub(crate) fn from_records(refs: String, head: Option<String>) -> Self {
+    pub(crate) fn from_records(refs: String, head: Option<String>, unborn: Option<String>) -> Self {
         let rows = refs
             .lines()
             .map(|s| s.split('\t').collect::<Vec<_>>())
@@ -116,8 +119,8 @@ impl References {
         let push_oid = current.and_then(|r| oids.get(r[6])).map(|s| s.to_string());
         Self {
             fingerprint: refs,
+            branch: if head.is_none() { unborn } else { branch },
             head,
-            branch,
             upstream,
             push_oid,
         }
@@ -130,7 +133,7 @@ impl References {
             if from == to {
                 return Ok(0);
             }
-            repo.text(
+            repo.review_text(
                 &["rev-list", "--count", &format!("{from}..{to}"), "--"],
                 token,
             )?
@@ -150,6 +153,12 @@ impl References {
         })
     }
     pub fn check_remote(&self, repo: &Repository, token: &Cancel) -> Result<RemoteState> {
+        // A Linux remote name or relative URL cannot be resolved safely by
+        // a Windows background transport. Never probe it through the bridge.
+        #[cfg(windows)]
+        if crate::git::wsl::location(&repo.path).is_some() {
+            return Ok(RemoteState::Unknown);
+        }
         let Some(upstream) = &self.upstream else {
             return Ok(RemoteState::Unknown);
         };

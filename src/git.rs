@@ -4,7 +4,7 @@ mod history_inputs;
 #[path = "git_push_changes.rs"]
 mod push_changes;
 #[cfg(windows)]
-mod wsl;
+pub(crate) mod wsl;
 pub(crate) use history_inputs::HistoryInputs;
 use std::{
     collections::{HashMap, HashSet},
@@ -314,7 +314,19 @@ pub(crate) enum ReadMode {
     Review,
 }
 impl ReadMode {
-    fn read(self, repo: &Repository, args: &[&OsStr], token: &Cancel) -> Result<Vec<u8>> {
+    pub(crate) fn text(self, repo: &Repository, args: &[&str], token: &Cancel) -> Result<String> {
+        utf8(self.read(
+            repo,
+            &args.iter().map(OsStr::new).collect::<Vec<_>>(),
+            token,
+        )?)
+    }
+    pub(crate) fn read(
+        self,
+        repo: &Repository,
+        args: &[&OsStr],
+        token: &Cancel,
+    ) -> Result<Vec<u8>> {
         match self {
             Self::Host => repo.read(args, token),
             Self::Review => repo.review_read(args, token),
@@ -636,6 +648,23 @@ impl Repository {
         detached: bool,
         token: &Cancel,
     ) -> Result<crate::operation_state::State> {
+        self.read_operation_state(directory, detached, ReadMode::Host, token)
+    }
+    pub(crate) fn review_operation_state(
+        &self,
+        directory: &Path,
+        token: &Cancel,
+    ) -> Result<crate::operation_state::State> {
+        let detached = self.review_branch(token)?.is_none();
+        self.read_operation_state(directory, detached, ReadMode::Review, token)
+    }
+    fn read_operation_state(
+        &self,
+        directory: &Path,
+        detached: bool,
+        mode: ReadMode,
+        token: &Cancel,
+    ) -> Result<crate::operation_state::State> {
         use crate::operation_state::{Operation, State};
         let mut operation = Operation::None;
         for (marker, state) in [
@@ -700,7 +729,8 @@ impl Repository {
         } else {
             None
         };
-        let unmerged = self.read(
+        let unmerged = mode.read(
+            self,
             &[
                 OsStr::new("ls-files"),
                 OsStr::new("--unmerged"),
@@ -772,8 +802,14 @@ impl Repository {
         Ok(specs)
     }
     pub fn is_shallow(&self, token: &Cancel) -> Result<bool> {
-        match self
-            .text(&["rev-parse", "--is-shallow-repository"], token)?
+        self.shallow_with(ReadMode::Host, token)
+    }
+    pub fn review_is_shallow(&self, token: &Cancel) -> Result<bool> {
+        self.shallow_with(ReadMode::Review, token)
+    }
+    fn shallow_with(&self, mode: ReadMode, token: &Cancel) -> Result<bool> {
+        match mode
+            .text(self, &["rev-parse", "--is-shallow-repository"], token)?
             .trim()
         {
             "true" => Ok(true),
@@ -897,7 +933,11 @@ impl Repository {
         crate::operation_queue::acquire(self.operation_key(token)?, token)
     }
     pub(crate) fn operation_key(&self, token: &Cancel) -> Result<PathBuf> {
-        let common = self.read(
+        self.common_directory(ReadMode::Host, token)
+    }
+    pub(crate) fn common_directory(&self, mode: ReadMode, token: &Cancel) -> Result<PathBuf> {
+        let common = mode.read(
+            self,
             &[
                 OsStr::new("rev-parse"),
                 OsStr::new("--path-format=absolute"),
@@ -913,7 +953,16 @@ impl Repository {
         Ok(common)
     }
     pub fn editor_directory(&self, token: &Cancel) -> Result<PathBuf> {
-        let bytes = self.read(
+        self.git_directory(ReadMode::Host, token)
+    }
+    /// Observation only. Write and recovery operations must re-resolve
+    /// editor_directory with the host Git that will execute the operation.
+    pub fn review_directory(&self, token: &Cancel) -> Result<PathBuf> {
+        self.git_directory(ReadMode::Review, token)
+    }
+    fn git_directory(&self, mode: ReadMode, token: &Cancel) -> Result<PathBuf> {
+        let bytes = mode.read(
+            self,
             &[OsStr::new("rev-parse"), OsStr::new("--absolute-git-dir")],
             token,
         )?;
@@ -967,8 +1016,23 @@ impl Repository {
         }
         self.read(args, token)
     }
-    fn review_text(&self, args: &[&str], token: &Cancel) -> Result<String> {
+    pub(crate) fn review_text(&self, args: &[&str], token: &Cancel) -> Result<String> {
         utf8(self.review_read(&args.iter().map(OsStr::new).collect::<Vec<_>>(), token)?)
+    }
+    pub(crate) fn review_branch(&self, token: &Cancel) -> Result<Option<String>> {
+        let args = ["symbolic-ref", "--quiet", "HEAD"];
+        #[cfg(windows)]
+        if let Some(result) = wsl::query(&self.path, &args.map(OsStr::new), token) {
+            let reply = result?;
+            if reply.code == 1 {
+                return Ok(None);
+            }
+            return Ok(Some(utf8(reply.data()?)?.trim_end().to_owned()));
+        }
+        Ok(self
+            .text(&args, token)
+            .ok()
+            .map(|s| s.trim_end().to_owned()))
     }
     pub(crate) fn review_head(&self, token: &Cancel) -> Result<Option<String>> {
         #[cfg(windows)]
@@ -1941,6 +2005,21 @@ impl Repository {
         id: &str,
         token: &Cancel,
     ) -> Result<crate::published_commits::Membership> {
+        self.membership_with(id, ReadMode::Host, token)
+    }
+    pub fn review_membership(
+        &self,
+        id: &str,
+        token: &Cancel,
+    ) -> Result<crate::published_commits::Membership> {
+        self.membership_with(id, ReadMode::Review, token)
+    }
+    fn membership_with(
+        &self,
+        id: &str,
+        mode: ReadMode,
+        token: &Cancel,
+    ) -> Result<crate::published_commits::Membership> {
         if !is_oid(id) {
             return Err("Invalid commit ID".into());
         }
@@ -1953,11 +2032,16 @@ impl Repository {
             id,
             "--format=%(HEAD)%00%(refname)%00%(symref)",
         ];
-        let output = self.read_stream(
-            &args.iter().map(OsStr::new).collect::<Vec<_>>(),
-            token,
-            |out, flag| drain(out, 1024 * 1024, flag),
-        )?;
+        let args = args.map(OsStr::new);
+        let host = || self.read_stream(&args, token, |out, flag| drain(out, 1024 * 1024, flag));
+        let output = match mode {
+            #[cfg(windows)]
+            ReadMode::Review => match wsl::query(&self.path, &args, token) {
+                Some(reply) => reply?.data()?,
+                None => host()?,
+            },
+            _ => host()?,
+        };
         let output = utf8(output)?;
         let mut branches = Vec::new();
         let mut head = false;
@@ -2015,14 +2099,33 @@ impl Repository {
 
     pub(crate) fn shallow_boundaries(&self, token: &Cancel) -> Result<(bool, HashSet<String>)> {
         let shallow = self.text(&["rev-parse", "--is-shallow-repository"], token)?;
-        self.boundaries(shallow.trim() == "true", token)
+        self.boundaries(shallow.trim() == "true", ReadMode::Host, token)
     }
-    fn boundaries(&self, shallow: bool, token: &Cancel) -> Result<(bool, HashSet<String>)> {
+    pub(crate) fn review_boundaries(&self, token: &Cancel) -> Result<(bool, HashSet<String>)> {
+        self.boundaries(self.review_is_shallow(token)?, ReadMode::Review, token)
+    }
+    fn boundaries(
+        &self,
+        shallow: bool,
+        mode: ReadMode,
+        token: &Cancel,
+    ) -> Result<(bool, HashSet<String>)> {
         // Git hides parents of shallow commits in log output. Keep the explicit
         // boundary IDs so those rows cannot be mistaken for genuine roots.
         let mut boundaries = HashSet::new();
         if shallow {
-            let path = self.text(&["rev-parse", "--git-path", "shallow"], token)?;
+            let path = match mode {
+                ReadMode::Host => self.text(&["rev-parse", "--git-path", "shallow"], token)?,
+                ReadMode::Review => self.review_text(
+                    &[
+                        "rev-parse",
+                        "--path-format=absolute",
+                        "--git-path",
+                        "shallow",
+                    ],
+                    token,
+                )?,
+            };
             let mut bytes = Vec::new();
             std::fs::File::open(self.path.join(path.trim_end()))
                 .map_err(|e| format!("Cannot read shallow boundaries: {e}"))?
@@ -2147,10 +2250,14 @@ impl Repository {
 
     /// Read commit text only. `files` is intentionally unloaded, not an empty diff.
     pub fn commit_metadata(&self, commit: &Commit, token: &Cancel) -> Result<Details> {
+        self.metadata_with(commit, ReadMode::Host, token)
+    }
+    fn metadata_with(&self, commit: &Commit, mode: ReadMode, token: &Cancel) -> Result<Details> {
         if !is_oid(&commit.id) {
             return Err("Invalid commit ID".into());
         }
-        let details = self.text(
+        let details = mode.text(
+            self,
             &[
                 "show",
                 "--no-patch",
@@ -2188,7 +2295,13 @@ impl Repository {
     }
 
     pub fn details(&self, commit: &Commit, token: &Cancel) -> Result<Details> {
-        let mut details = self.commit_metadata(commit, token)?;
+        self.details_with(commit, ReadMode::Host, token)
+    }
+    pub fn review_details(&self, commit: &Commit, token: &Cancel) -> Result<Details> {
+        self.details_with(commit, ReadMode::Review, token)
+    }
+    fn details_with(&self, commit: &Commit, mode: ReadMode, token: &Cancel) -> Result<Details> {
+        let mut details = self.metadata_with(commit, mode, token)?;
         if commit.shallow_boundary {
             return Ok(details);
         }
@@ -2218,8 +2331,11 @@ impl Repository {
                 "--",
             ]
         };
-        let files =
-            parse_names(&self.read(&args.iter().map(OsStr::new).collect::<Vec<_>>(), token)?)?;
+        let files = parse_names(&mode.read(
+            self,
+            &args.iter().map(OsStr::new).collect::<Vec<_>>(),
+            token,
+        )?)?;
         details.files = files;
         Ok(details)
     }

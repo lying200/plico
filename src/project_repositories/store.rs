@@ -61,6 +61,19 @@ impl Store {
             return Err(invalid());
         }
         let roots = value["roots"].as_array().ok_or_else(invalid)?;
+        // Legacy keys folded Linux path case. A mapping for /Repo must not
+        // silently become /repo's membership or be overwritten on refresh.
+        #[cfg(windows)]
+        if self.project.starts_with("//wsl.localhost/")
+            && roots
+                .first()
+                .and_then(|p| p.as_str())
+                .is_some_and(|primary| {
+                    crate::recent_projects::identity(Path::new(primary)) != self.project
+                })
+        {
+            return Err(invalid());
+        }
         if roots.len() > 4096 {
             return Err(invalid());
         }
@@ -159,6 +172,24 @@ fn invalid() -> io::Error {
         io::ErrorKind::InvalidData,
         "Invalid project repository mappings",
     )
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn legacy_case_folded_project_must_not_supply_another_roots_membership() {
+    let dir = std::env::temp_dir().join(format!("plico-store-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("roots.json");
+    let store = Store::new(file.clone(), Path::new(r"\\wsl.localhost\demo\work\repo"));
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "version":1,"project":store.project,"roots":[r"\\wsl.localhost\demo\work\Repo"]
+    }))
+    .unwrap();
+    fs::write(&file, &bytes).unwrap();
+    assert!(store.read().is_err());
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(dir).unwrap();
 }
 fn merge(target: &mut Vec<Repository>, roots: Vec<Repository>) -> io::Result<()> {
     let mut result = target.clone();

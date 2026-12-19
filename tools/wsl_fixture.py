@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -104,6 +105,74 @@ def populate(base):
     git(filtered, "config", "filter.fixture.clean", "false")
 
 
+def populate_observation(base):
+    repo = base / "观察 main"
+    init(repo)
+    init(base / "tracking.git", bare=True)
+    git(repo, "remote", "add", "origin", "../tracking.git")
+    git(repo, "config", "push.default", "current")
+    init(base / "unborn")
+
+    def commit(value):
+        (repo / "冲突 file.txt").write_text(value + "\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", value)
+
+    commit("base")
+    git(repo, "checkout", "-qb", "topic")
+    commit("theirs")
+    git(repo, "push", "-q", "origin", "topic:main")
+    git(repo, "checkout", "-q", "main")
+    commit("ours")
+    git(repo, "branch", "--set-upstream-to=origin/main", "main")
+    # Pre-create this branch so changing HEAD later won't change the set of refs.
+    git(repo, "branch", "same-oid")
+
+    def conflict(name, start, *command):
+        linked = base / ("中文 " + name)
+        git(repo, "worktree", "add", "-q", "-b", name, str(linked), start)
+        try:
+            git(linked, *command)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 1 and git(linked, "ls-files", "--unmerged"):
+                return
+            raise
+        raise RuntimeError(f"Expected {name} conflict")
+
+    conflict("merge-test", "main", "merge", "--no-edit", "topic")
+    conflict("rebase-test", "topic", "rebase", "--merge", "main")
+    parent = base / "parent"
+    init(parent)
+    child = "模块 path"
+    url = (base / "tracking.git").as_uri()
+    git(parent, "clone", "--quiet", "--depth=1", url, child)
+    git(parent, "config", "--file", ".gitmodules", "submodule.child.path", child)
+    git(parent, "config", "--file", ".gitmodules", "submodule.child.url", url)
+    oid = git(parent / child, "rev-parse", "HEAD").decode().strip()
+    git(parent, "add", ".gitmodules")
+    git(parent, "update-index", "--add", "--cacheinfo", "160000", oid, child)
+    git(parent, "commit", "-qm", "tracked child")
+    (parent / "stale" / ".git").mkdir(parents=True)
+    # Only the fixture process mutates Git state. Keep control files outside all roots.
+    control = base / "observe"
+    control.mkdir()
+    (control / "ready").write_text(str(base), encoding="utf-8")
+
+
+def advance_observation(base):
+    control = base / "observe"
+    while not select.select([sys.stdin], [], [], 0.05)[0]:
+        if (control / "advance").exists():
+            git(base / "观察 main", "checkout", "-q", "same-oid")
+            git(base / "unborn", "symbolic-ref", "HEAD", "refs/heads/renamed")
+            merge = base / "中文 merge-test"
+            (merge / "冲突 file.txt").write_text("resolved\n", encoding="utf-8")
+            git(merge, "add", "--", "冲突 file.txt")
+            git(base / "中文 rebase-test", "rebase", "--abort")
+            (control / "advanced").touch()
+            break
+
+
 if __name__ == "__main__":
     # On WSL relay termination, finish the context manager on EOF instead of
     # letting SIGHUP interrupt cleanup. Only this process owns the directory.
@@ -122,5 +191,10 @@ if __name__ == "__main__":
             GIT_COMMITTER_EMAIL="test@example.invalid",
         )
         populate(Path(root))
+        no_trust = sys.argv[1:] == ["--no-trust"]
+        if no_trust:
+            populate_observation(Path(root))
         print(root, flush=True)
+        if no_trust:
+            advance_observation(Path(root))
         sys.stdin.buffer.read(1)

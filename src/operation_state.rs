@@ -25,6 +25,8 @@ pub struct State {
 pub struct Observation {
     directory: PathBuf,
     markers: Vec<Option<MarkerStamp>>,
+    #[cfg(windows)]
+    linux: Option<Vec<Option<LinuxStamp>>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MarkerStamp {
@@ -32,8 +34,27 @@ struct MarkerStamp {
     len: u64,
     modified: Option<std::time::SystemTime>,
 }
+#[cfg(windows)]
+type LinuxStamp = (u64, u32, u64, i64, i64);
 impl Observation {
     pub fn read(repo: &crate::git::Repository, token: &crate::git::Cancel) -> Result<Self, String> {
+        #[cfg(windows)]
+        if let Some(result) = crate::git::wsl::query(
+            &repo.path,
+            &[std::ffi::OsStr::new("@operation-markers")],
+            token,
+        ) {
+            let (path, stamps): (String, Vec<Option<LinuxStamp>>) =
+                serde_json::from_slice(&result?.data()?).map_err(|e| e.to_string())?;
+            if stamps.len() != 11 {
+                return Err("Incomplete WSL operation sample".into());
+            }
+            return Ok(Self {
+                directory: crate::git::wsl::unc_path(&repo.path, &path)?,
+                markers: Vec::new(),
+                linux: Some(stamps),
+            });
+        }
         let directory = repo.editor_directory(token)?;
         let mut markers = Vec::new();
         for name in [
@@ -63,7 +84,12 @@ impl Observation {
             };
             markers.push(value);
         }
-        Ok(Self { directory, markers })
+        Ok(Self {
+            directory,
+            markers,
+            #[cfg(windows)]
+            linux: None,
+        })
     }
 }
 
@@ -82,7 +108,7 @@ pub fn observe(
         trace.outcome("unchanged");
         return Ok(None);
     }
-    let state = repo.operation_state_in(&next.directory, token)?;
+    let state = repo.review_operation_state(&next.directory, token)?;
     if Observation::read(repo, token)? != next {
         return Err("Operation state changed while observing repository".into());
     }

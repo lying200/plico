@@ -35,7 +35,8 @@ def frame(kind, value, data=b""):
 
 def run(root, args):
     # No shell. Never change the bridge cwd or let Git inherit the transport.
-    if not os.path.exists(os.path.join(root, ".git")):
+    root = os.path.realpath(root)
+    if ":" in root or not os.path.exists(os.path.join(root, ".git")):
         reason = b"WSL Git working tree root is unavailable"
         frame(2, len(reason), reason)
         frame(0, 128)
@@ -49,21 +50,53 @@ def run(root, args):
             frame(2, len(reason), reason)
             frame(0, 128)
             return
+    if args == ["@operation-markers"]:
+        # Resolve on every sample. This also enforces Git's ownership check
+        # and follows a linked worktree's .git pointer without trusting a cache.
+        raw = bytearray()
+        code = execute(root, ["rev-parse", "--absolute-git-dir"], capture=raw)
+        if not code:
+            try:
+                directory = bytes(raw[:-1]).decode("utf-8")
+                if not raw.endswith(b"\n") or not directory.startswith("/"):
+                    raise ValueError("Invalid Git directory")
+                values = []
+                for name in ("HEAD", "index", "MERGE_HEAD", "rebase-apply",
+                             "rebase-apply/head-name", "rebase-merge",
+                             "rebase-merge/head-name", "CHERRY_PICK_HEAD",
+                             "REVERT_HEAD", "sequencer", "sequencer/todo"):
+                    try:
+                        s = os.lstat(os.path.join(directory, name))
+                        values.append((s.st_ino, s.st_mode, s.st_size,
+                                       s.st_mtime_ns, s.st_ctime_ns))
+                    except FileNotFoundError:
+                        values.append(None)
+                data = json.dumps([directory, values]).encode()
+                frame(1, len(data), data)
+            except (ValueError, OSError) as error:
+                data = str(error).encode("utf-8", "replace")[:4096]
+                frame(2, len(data), data)
+                code = 128
+        frame(0, code)
+        return
     execute(root, args)
 
 
-def execute(root, args, check_only=False):
+def execute(root, args, check_only=False, capture=None):
     argv = [git, "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false",
             "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false",
             "-C", root, *args]
     with selectors.DefaultSelector() as sel:
         sel.register(source, selectors.EVENT_READ, 0)
-        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        # A stale, empty .git directory is not a repository. Never let Git
+        # continue discovery into a parent worktree (even between two polls).
+        env = dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(root))
+        child = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, start_new_session=True)
         try:
             sel.register(child.stdout, selectors.EVENT_READ, 1)
             sel.register(child.stderr, selectors.EVENT_READ, 2)
-            remaining = [0, 8 * 1024 * 1024, 65536]
+            remaining = [0, (1 if args[0] == "branch" else 8) * 1024 * 1024, 65536]
             truncated = False
             while len(sel.get_map()) > 1 or child.poll() is None:
                 for key, _ in sel.select(None if len(sel.get_map()) > 1 else 0.005):
@@ -77,7 +110,7 @@ def execute(root, args, check_only=False):
                         continue
                     if check_only:
                         continue
-                    if stream == 1 and args[0] == "rev-list":
+                    if stream == 1 and args[0] == "rev-list" and args[1] != "--count":
                         # HEAD membership is consumed as a stream on the host.
                         frame(1, len(data), data)
                         continue
@@ -89,7 +122,10 @@ def execute(root, args, check_only=False):
                     data = data[:remaining[stream]]
                     if data:
                         remaining[stream] -= len(data)
-                        frame(stream, len(data), data)
+                        if stream == 1 and capture is not None:
+                            capture.extend(data)
+                        else:
+                            frame(stream, len(data), data)
         finally:
             if child.returncode is None:
                 try:
@@ -103,6 +139,8 @@ def execute(root, args, check_only=False):
             return child.returncode
         if truncated:
             frame(4, 0)
+        if capture is not None:
+            return child.returncode
         frame(0, child.returncode)
 
 

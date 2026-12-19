@@ -20,6 +20,9 @@ pub fn identity(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)]
     {
+        if let Some((distro, root)) = crate::git::wsl::location(path) {
+            return format!("//wsl.localhost/{distro}{root}");
+        }
         let plain = if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
             format!(r"\\{}", unc)
         } else {

@@ -55,6 +55,31 @@ pub(crate) fn location(path: &Path) -> Option<(String, String)> {
     ))
 }
 
+// A Linux path can replace only the tail of this request's UNC. Never
+// interpret a returned slash, drive or share as a Windows authority.
+pub(crate) fn unc_path(repo: &Path, value: &str) -> Result<PathBuf> {
+    let mut root = repo
+        .ancestors()
+        .last()
+        .ok_or("Missing WSL share")?
+        .to_owned();
+    for part in value
+        .strip_prefix('/')
+        .ok_or("Expected absolute WSL path")?
+        .split('/')
+    {
+        if part.is_empty()
+            || part.ends_with(['.', ' '])
+            || part.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
+            || part.chars().any(char::is_control)
+        {
+            return Err("Unsafe WSL Git path".into());
+        }
+        root.push(part);
+    }
+    Ok(root)
+}
+
 fn request(root: &str, args: &[&OsStr]) -> Option<Vec<u8>> {
     let mut paths = false;
     let mut argv = Vec::new();
@@ -108,13 +133,67 @@ fn request(root: &str, args: &[&OsStr]) -> Option<Vec<u8>> {
             "refs/replace",
         ]
         | ["remote"]
-        | ["rev-parse", "--git-dir" | "--is-shallow-repository"]
+        | [
+            "rev-parse",
+            "--git-dir" | "--is-shallow-repository" | "--absolute-git-dir" | "--show-toplevel",
+        ]
+        | ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+        | [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "shallow",
+        ]
+        | ["@operation-markers"]
+        | ["config", "--null", "--list", "--includes"]
+        | [
+            "config",
+            "--null",
+            "--path",
+            "--default",
+            "",
+            "--get",
+            "core.excludesfile",
+        ]
+        | [
+            "config",
+            "--no-includes",
+            "--null",
+            "--list",
+            "--file",
+            ".gitmodules",
+        ]
+        | ["ls-files", "--stage", "-z", "--", ..]
+        | ["ls-files", "--unmerged", "-z"]
         | ["rev-parse", "--verify" | "--revs-only", "HEAD"]
         | ["rev-parse", "--verify", "--quiet", "HEAD"]
         | ["symbolic-ref", "--quiet", "HEAD"]
         | ["--literal-pathspecs", "ls-files" | "ls-tree", ..]
         | ["cat-file", "blob", _] => {}
-        ["rev-list", id, "--"] if super::is_oid(id) => {}
+        ["rev-list", "--count", range, "--"]
+            if range
+                .split_once("..")
+                .is_some_and(|(a, b)| super::is_oid(a) && super::is_oid(b)) => {}
+        [
+            "branch",
+            "--all",
+            "--no-color",
+            "--no-column",
+            "--contains",
+            id,
+            "--format=%(HEAD)%00%(refname)%00%(symref)",
+        ]
+        | [
+            "show",
+            "--no-patch",
+            "--no-show-signature",
+            "--encoding=UTF-8",
+            "--format=%an <%ae>%x00%aI%x00%cn <%ce>%x00%cI%x00%B",
+            id,
+            "--",
+        ]
+        | ["rev-list", id, "--"]
+            if super::is_oid(id) => {}
         _ => return None,
     }
     let mut bytes = serde_json::to_vec(&(root, argv)).ok()?;
@@ -123,7 +202,7 @@ fn request(root: &str, args: &[&OsStr]) -> Option<Vec<u8>> {
 }
 
 #[derive(Default)]
-pub(super) struct Reply {
+pub(crate) struct Reply {
     pub code: i32,
     pub stdout: Vec<u8>,
     stderr: Vec<u8>,
@@ -251,26 +330,21 @@ impl Session {
         // No cwd from the project, no login shell, no inherited WSLENV or
         // Python site hooks. A missing Python/Git is a pre-request fallback.
         let mut command = Command::new(system.join("wsl.exe"));
+        command.current_dir(&system).env_remove("WSLENV").args([
+            "--distribution",
+            distro,
+            "--cd",
+            "/",
+            "--exec",
+            "/usr/bin/env",
+            "-i",
+            "PATH=/usr/bin:/bin:/run/current-system/sw/bin:/usr/local/bin",
+            "LANG=C.UTF-8",
+        ]);
+        #[cfg(test)]
+        tests::simulate_environment(&mut command);
         command
-            .current_dir(&system)
-            .env_remove("WSLENV")
-            .args([
-                "--distribution",
-                distro,
-                "--cd",
-                "/",
-                "--exec",
-                "/usr/bin/env",
-                "-i",
-                "PATH=/usr/bin:/bin:/run/current-system/sw/bin:/usr/local/bin",
-                "LANG=C.UTF-8",
-                "python3",
-                "-I",
-                "-B",
-                "-S",
-                "-c",
-                AGENT,
-            ])
+            .args(["python3", "-I", "-B", "-S", "-c", AGENT])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -344,12 +418,33 @@ impl Session {
 // There is no unbounded request queue or pool per tab. A caller owns both
 // halves of one transaction; a cancelled waiter never aborts another read.
 static SLOT: Mutex<Option<Session>> = Mutex::new(None);
+// Guarded in SLOT -> UNAVAILABLE order. Avoid launching a fresh wsl.exe for
+// every observer if the selected distribution lacks a bridge prerequisite.
+static UNAVAILABLE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
-pub(super) fn query(path: &Path, args: &[&OsStr], token: &Cancel) -> Option<Result<Reply>> {
+pub(crate) fn query(path: &Path, args: &[&OsStr], token: &Cancel) -> Option<Result<Reply>> {
     let result = dispatch(path, args, None, token)?;
-    Some(result.and_then(|reply| {
+    Some(result.and_then(|mut reply| {
         if reply.code == 0 {
             validate_paths(args, &reply.stdout)?;
+            if args[0] == "rev-parse"
+                && args.iter().any(|a| {
+                    *a == "--absolute-git-dir"
+                        || *a == "--show-toplevel"
+                        || *a == "--path-format=absolute"
+                })
+            {
+                let raw = reply
+                    .stdout
+                    .strip_suffix(b"\n")
+                    .ok_or("Missing WSL path terminator")?;
+                let unc = unc_path(
+                    path,
+                    std::str::from_utf8(raw).map_err(|_| "Invalid WSL Git directory")?,
+                )?;
+                reply.stdout = unc.to_str().ok_or("Invalid UNC path")?.as_bytes().to_vec();
+                reply.stdout.push(b'\n');
+            }
         }
         Ok(reply)
     }))
@@ -359,7 +454,16 @@ pub(super) fn query(path: &Path, args: &[&OsStr], token: &Cancel) -> Option<Resu
 // Windows path in a review or a subsequent user selection.
 fn validate_paths(args: &[&OsStr], bytes: &[u8]) -> Result<()> {
     let status = args.iter().take(2).any(|a| *a == "status");
-    if !status && !args.iter().take(4).any(|a| *a == "--name-status") {
+    let index = args.first().is_some_and(|a| *a == "ls-files");
+    let names = args
+        .first()
+        .is_some_and(|a| *a == "diff" || *a == "diff-tree")
+        && args
+            .iter()
+            .copied()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--name-status");
+    if !index && !status && !names {
         return Ok(());
     }
     let mut fields = bytes.split(|b| *b == 0).filter(|s| !s.is_empty());
@@ -374,6 +478,14 @@ fn validate_paths(args: &[&OsStr], bytes: &[u8]) -> Result<()> {
         Ok(())
     };
     while let Some(record) = fields.next() {
+        if index {
+            let pos = record
+                .iter()
+                .position(|b| *b == b'\t')
+                .ok_or("Missing index path")?;
+            valid(&record[pos + 1..])?;
+            continue;
+        }
         if status {
             valid(record.get(3..).ok_or("Invalid status")?)?;
         } else {
@@ -454,6 +566,15 @@ fn transact(
             Err(_) => return Some(Err("WSL Git session unavailable".into())),
         }
     };
+    // A retry for a missing distro must not displace a healthy connection.
+    if UNAVAILABLE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|(name, failed)| name == distro && failed.elapsed() < Duration::from_secs(30))
+    {
+        return None;
+    }
     if slot.as_ref().is_some_and(|s| {
         s.distro != distro
             || s.last_used.elapsed() + POLL >= idle
@@ -466,11 +587,24 @@ fn transact(
         slot.take();
     }
     if slot.is_none() {
-        let session = Session::start(distro, idle).ok()?;
+        let mut unavailable = UNAVAILABLE.lock().unwrap();
+        let Ok(session) = Session::start(distro, idle) else {
+            *unavailable = Some((distro.to_owned(), Instant::now()));
+            return None;
+        };
         let hello = match session.wait(token, start, timeout) {
             Ok(hello) => hello.stdout,
-            Err(_) => return interrupted(token, start, timeout).err().map(Err),
+            Err(_) => {
+                if let Err(err) = interrupted(token, start, timeout) {
+                    return Some(Err(err));
+                }
+                *unavailable = Some((distro.to_owned(), Instant::now()));
+                return None;
+            }
         };
+        if unavailable.as_ref().is_some_and(|(name, _)| name == distro) {
+            *unavailable = None;
+        }
         let current = slot.insert(session);
         #[cfg(test)]
         {

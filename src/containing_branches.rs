@@ -74,7 +74,7 @@ impl ContainingBranches {
             let query_repo = repo.clone();
             let query = query_token.clone();
             let membership = cx
-                .background_spawn(async move { query_repo.branch_membership(&id, &query) })
+                .background_spawn(async move { query_repo.review_membership(&id, &query) })
                 .await;
             let mut membership = match membership {
                 Ok(membership) => membership,

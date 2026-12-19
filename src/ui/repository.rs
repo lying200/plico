@@ -192,6 +192,7 @@ impl Review {
             path.file_name().unwrap_or_default().to_string_lossy()
         ));
         self.details_cache.clear();
+        self.close_worktree_search(window, cx);
         self.repo = Repository::new(path);
         self.project_roots =
             cx.new(|cx| super::project_roots::ProjectRoots::open(self.repo.path.clone(), cx));

@@ -19,6 +19,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+pub(crate) use wsl::location as wsl_location;
 
 pub type Result<T> = std::result::Result<T, String>;
 pub const HISTORY_PAGE: usize = 1000;

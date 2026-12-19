@@ -1034,6 +1034,16 @@ impl FileTab {
     pub fn history_source_request(&self, cx: &App) -> Option<crate::history_view::SourceRequest> {
         self.history_view.as_ref()?.read(cx).source_request(cx)
     }
+    pub fn open_search_hit(&mut self, line: usize, cx: &mut Context<Self>) {
+        // Reveal the source for this tab only. Preserve the saved Markdown layout.
+        if self.markdown_mode == crate::markdown_preview::Mode::Preview
+            && crate::markdown_preview::supported(&self.path)
+        {
+            self.markdown_mode = crate::markdown_preview::Mode::Split;
+            self.request_focus = true;
+        }
+        self.jump_to_line(line, cx);
+    }
     pub fn jump_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
         self.jump_line = Some(line);
         self.reading_position = None;

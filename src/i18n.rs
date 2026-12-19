@@ -87,6 +87,20 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         };
     }
     match english {
+        "Find in Files" => "在文件中查找",
+        "Exclude" => "排除",
+        "Search working tree on disk" => "搜索磁盘上的工作树",
+        "Matching lines" => "匹配行",
+        "First 500 lines only" => "仅显示前 500 行",
+        "Skipped due to errors or depth limit" => "因错误或深度限制跳过",
+        "No matches found" => "未找到匹配项",
+        "Search in progress…" => "搜索中…",
+        crate::worktree_search::INVALID_INPUT => "搜索内容和排除规则均限单行，各不超过 512 字节",
+        crate::worktree_search::WSL_FAILED => {
+            "WSL 搜索失败，请确认发行版中可用 Python 3 和 ripgrep"
+        }
+        crate::worktree_search::WSL_TIMEOUT => "WSL 搜索超时",
+        crate::worktree_search::WSL_PATH => "不支持此 WSL 路径",
         "Move up" => "上移",
         "Move down" => "下移",
         "Squash" => "压缩",

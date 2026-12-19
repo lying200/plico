@@ -1,0 +1,292 @@
+//! One bounded pass over the working tree. No file list or editor cache.
+use crate::{
+    git::Cancel,
+    project_files::{FILE_LIMIT, linked},
+};
+use ignore::{
+    gitignore::{Gitignore, GitignoreBuilder},
+    overrides::{Override, OverrideBuilder},
+};
+use regex::{Regex, RegexBuilder};
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
+
+#[cfg(test)]
+mod tests;
+#[cfg(windows)]
+mod wsl;
+
+const ROWS: usize = 500;
+const WIDTH: usize = 240;
+const DEPTH: usize = 64;
+const RULE_BYTES: usize = 256 * 1024;
+pub const INVALID_INPUT: &str = "Search text and exclusions must each fit on one line (512 bytes)";
+pub const WSL_FAILED: &str =
+    "WSL search failed (requires Python 3 and ripgrep in the distribution)";
+pub const WSL_TIMEOUT: &str = "WSL search timed out";
+pub const WSL_PATH: &str = "Unsupported WSL path";
+// Canceled jobs can outlive a dropped GPUI task. Never overlap their file buffers.
+static SCANNER: Mutex<()> = Mutex::new(());
+
+#[derive(Debug)]
+pub struct Hit {
+    pub path: PathBuf,
+    /// Zero based, like FileTab::jump_to_line.
+    pub line: usize,
+    pub text: String,
+    pub matched: std::ops::Range<usize>,
+}
+#[derive(Default, Debug)]
+pub struct Results {
+    pub hits: Vec<Hit>,
+    pub truncated: bool,
+    pub skipped: usize,
+}
+
+fn check(cancel: &Cancel) -> Result<(), String> {
+    if cancel.cancelled() {
+        Err("Cancelled".into())
+    } else {
+        Ok(())
+    }
+}
+
+pub fn search(root: &Path, query: &str, exclude: &str, cancel: &Cancel) -> Result<Results, String> {
+    run(root, query, exclude, cancel, |_| {})
+}
+
+fn run(
+    root: &Path,
+    query: &str,
+    exclude: &str,
+    cancel: &Cancel,
+    visit: impl Fn(&Path),
+) -> Result<Results, String> {
+    check(cancel)?;
+    if query.is_empty() {
+        return Ok(Results::default());
+    }
+    if query.len() > 512
+        || exclude.len() > 512
+        || query.contains(['\r', '\n', '\0'])
+        || exclude.contains(['\r', '\n', '\0'])
+    {
+        return Err(INVALID_INPUT.into());
+    }
+    let _slot = loop {
+        match SCANNER.try_lock() {
+            Ok(lock) => break lock,
+            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(_) => {
+                check(cancel)?;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    check(cancel)?;
+    let pattern = RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut builder = OverrideBuilder::new(root);
+    #[cfg(windows)]
+    let mut masks = vec!["!.git".to_owned(), "!node_modules/".to_owned()];
+    for part in exclude.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let pattern = part.replace('\\', "/");
+        // An excluded subtree must be pruned at its root, even for "dist/**".
+        let mask = if let Some(dir) = pattern.strip_suffix("/**") {
+            format!("!{dir}/")
+        } else {
+            format!("!{pattern}")
+        };
+        builder.add(&mask).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        masks.push(mask);
+    }
+    #[cfg(windows)]
+    {
+        if let Some((distro, path)) = crate::git::wsl_location(root) {
+            return wsl::search(&distro, &path, query, &masks, cancel);
+        }
+        let unc = root
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        let server = unc
+            .strip_prefix(r"\\?\unc\")
+            .or_else(|| unc.strip_prefix(r"\\"))
+            .and_then(|tail| tail.split('\\').next());
+        if matches!(server, Some("wsl.localhost" | "wsl$")) {
+            return Err(WSL_PATH.into());
+        }
+    }
+    let mut scan = Scan {
+        root,
+        cancel,
+        pattern,
+        exclude: builder.build().map_err(|e| e.to_string())?,
+        rules: vec![],
+        results: Results::default(),
+        visit,
+    };
+    let meta = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
+    if linked(&meta) || !meta.is_dir() {
+        return Err("Invalid search root".into());
+    }
+    // A linked worktree can have a .git pointer file. Never follow it or a linked info directory.
+    if [root.join(".git"), root.join(".git/info")]
+        .iter()
+        .all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !linked(&m)))
+    {
+        scan.add_rules(root, &root.join(".git/info/exclude"))?;
+    }
+    scan.walk(root, 0)?;
+    check(cancel)?;
+    Ok(scan.results)
+}
+
+struct Scan<'a, F> {
+    root: &'a Path,
+    cancel: &'a Cancel,
+    pattern: Regex,
+    exclude: Override,
+    rules: Vec<Gitignore>,
+    results: Results,
+    visit: F,
+}
+impl<F: Fn(&Path)> Scan<'_, F> {
+    fn add_rules(&mut self, dir: &Path, file: &Path) -> Result<(), String> {
+        match fs::symlink_metadata(file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Ok(meta) if linked(&meta) || !meta.is_file() => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+            _ => {}
+        }
+        let mut text = String::new();
+        fs::File::open(file)
+            .and_then(|f| f.take(RULE_BYTES as u64 + 1).read_to_string(&mut text))
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+        if text.len() > RULE_BYTES {
+            return Err(format!("Ignore file too large: {}", file.display()));
+        }
+        let mut rules = GitignoreBuilder::new(dir);
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            check(self.cancel)?;
+            rules
+                .add_line(None, line)
+                .map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+        self.rules.push(rules.build().map_err(|e| e.to_string())?);
+        Ok(())
+    }
+    fn walk(&mut self, dir: &Path, depth: usize) -> Result<(), String> {
+        check(self.cancel)?;
+        let entries = match fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) if depth == 0 => return Err(e.to_string()),
+            Err(_) => {
+                self.results.skipped += 1;
+                return Ok(());
+            }
+        };
+        (self.visit)(dir);
+        let inherited = self.rules.len();
+        self.add_rules(dir, &dir.join(".gitignore"))?;
+        for entry in entries {
+            check(self.cancel)?;
+            let Ok(entry) = entry else {
+                self.results.skipped += 1;
+                continue;
+            };
+            let name = entry.file_name();
+            if name.eq_ignore_ascii_case(".git") {
+                continue;
+            }
+            let path = entry.path();
+            // DirEntry::metadata does not follow links. Windows already has it
+            // from enumeration, so this avoids reopening every candidate.
+            let Ok(meta) = entry.metadata() else {
+                self.results.skipped += 1;
+                continue;
+            };
+            let folder = meta.is_dir();
+            if linked(&meta)
+                || (folder && name.eq_ignore_ascii_case("node_modules"))
+                || self.exclude.matched(&path, folder).is_ignore()
+                || self
+                    .rules
+                    .iter()
+                    .rev()
+                    .map(|r| r.matched(&path, folder))
+                    .find(|m| !m.is_none())
+                    .is_some_and(|m| m.is_ignore())
+            {
+                continue;
+            }
+            if folder {
+                if depth + 1 >= DEPTH {
+                    self.results.skipped += 1;
+                    continue;
+                }
+                self.walk(&path, depth + 1)?;
+            } else if meta.is_file() && meta.len() <= FILE_LIMIT as u64 {
+                (self.visit)(&path);
+                if self.file(&path).is_err() {
+                    self.results.skipped += 1
+                }
+            }
+            if self.results.truncated {
+                break;
+            }
+        }
+        self.rules.truncate(inherited);
+        Ok(())
+    }
+    fn file(&mut self, path: &Path) -> io::Result<()> {
+        let mut data = Vec::new();
+        fs::File::open(path)?
+            .take(FILE_LIMIT as u64 + 1)
+            .read_to_end(&mut data)?;
+        if data.len() > FILE_LIMIT || data.contains(&0) {
+            return Ok(());
+        }
+        let Ok(text) = std::str::from_utf8(&data) else {
+            return Ok(());
+        };
+        let relative = path.strip_prefix(self.root).unwrap();
+        for (line, s) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+            if self.cancel.cancelled() {
+                break;
+            }
+            let Some(found) = self.pattern.find(s) else {
+                continue;
+            };
+            if self.results.hits.len() == ROWS {
+                self.results.truncated = true;
+                break;
+            }
+            let start = s[..found.start()]
+                .char_indices()
+                .rev()
+                .nth(39)
+                .map_or(0, |(i, _)| i);
+            let snippet = &s[start..];
+            let end = snippet
+                .char_indices()
+                .nth(WIDTH)
+                .map_or(snippet.len(), |(i, _)| i);
+            self.results.hits.push(Hit {
+                path: relative.to_owned(),
+                line,
+                text: snippet[..end].to_owned(),
+                matched: found.start() - start..(found.end() - start).min(end),
+            });
+        }
+        Ok(())
+    }
+}

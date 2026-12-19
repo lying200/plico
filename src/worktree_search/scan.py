@@ -1,0 +1,92 @@
+"""One request per WSL process. Only bounded matching snippets leave Linux."""
+import json
+import os
+import re
+import select
+import stat
+import subprocess
+import sys
+import time
+
+root, query, masks, limit, width, rows, depth = json.loads(sys.stdin.buffer.readline())
+os.chdir(root)
+pattern = re.compile(re.escape(query), re.IGNORECASE)
+cmd = ["rg", "--no-config", "--files", "--hidden", "--null", "--no-follow",
+       "--threads=1", "--no-ignore-parent", "--no-ignore-dot", "--max-depth", str(depth)]
+for mask in masks:
+    cmd.extend(["--glob", mask])
+cmd.append(".")
+skipped = 0
+hits = []
+deadline = time.monotonic() + 30
+
+
+def paths(pipe):
+    pending = b""
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([pipe, sys.stdin.buffer], [], [], 0.25)
+        if sys.stdin.buffer in ready:
+            raise SystemExit(1)
+        if pipe in ready:
+            block = os.read(pipe.fileno(), 65536)
+            if not block:
+                return
+            parts = (pending + block).split(b"\0")
+            pending = parts.pop()
+            yield from parts
+    raise TimeoutError()
+
+
+with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
+    try:
+        for raw in paths(proc.stdout):
+            try:
+                path = raw.decode("utf-8")
+                if path.startswith("./"):
+                    path = path[2:]
+                if ("\\" in path or ":" in path or
+                        any(p.endswith((".", " ")) or p.lower() == ".git"
+                            for p in path.split("/"))):
+                    skipped += 1
+                    continue
+                meta = os.stat(path, follow_symlinks=False)
+                if not stat.S_ISREG(meta.st_mode) or meta.st_size > limit:
+                    continue
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+                    data = stream.read(limit + 1)
+                if len(data) > limit or b"\0" in data:
+                    continue
+                text = data.decode("utf-8-sig")
+            except UnicodeError:
+                continue
+            except OSError:
+                skipped += 1
+                continue
+            offset = 0
+            line = 0
+            while offset < len(text):
+                match = pattern.search(text, offset)
+                if not match:
+                    break
+                line += text.count("\n", offset, match.start())
+                begin = text.rfind("\n", offset, match.start()) + 1
+                end = text.find("\n", match.end())
+                if end < 0:
+                    end = len(text)
+                start = max(offset, begin, match.start() - 40)
+                snippet = text[start:min(start + width, end)].rstrip("\r")
+                hits.append([path, line, snippet, match.start() - start,
+                             min(match.end() - start, len(snippet))])
+                if len(hits) > rows:
+                    break
+                offset = end + 1
+                line += 1
+            if len(hits) > rows:
+                break
+        else:
+            if proc.wait() not in (0, 1):
+                skipped += 1
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+print(json.dumps([hits, skipped], ensure_ascii=False))

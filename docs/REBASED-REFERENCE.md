@@ -15731,3 +15731,41 @@ Windows 原生修后复核，测试专用隐藏窗口绘制 2858×1526 PNG，独
 loading/fetch-dark-20261219-154704-684/30-fetch-corner.png 至 33-reload-corner.png 显示真实本地 Fetch、获取完成、4 秒后消失、下一次刷新仍无旧消息。仅将远端操作的无警告成功结果短时展示，其他需操作的提示、计数和诊断独立。未用原生窗口逐个验证 Push、Pull、Update、真实系统前台切换、滚动或多种 DPI。审阅与 Fetch 原生验证后另收紧了前台过滤保护和并发 Diff 配置失效。基于 16750ae 的纯修复使用 Rust 1.99.0 cargo xwin test --no-run --locked --features desktop-tests --bin plico --target x86_64-pc-windows-msvc。Windows 隔离运行，合跑超过试验脚本 160 秒限制，拆开后 Log 查询、选择、计数、预览和远端提示 13 项通过，多仓库导航 2 项通过。见 focused-clean.log、navigation-clean.log。cargo fmt --package plico -- --check 和 git diff --check 通过。未跑全量或 CI。
 
 最终构建补测 loading/ordinary-dark-20261219-155407-254 和 loading/fetch-dark-20261219-155502-893，两项通过。配置刷新期间 36 个采样帧均无覆盖、空文件或预览消失。对照刷新前、刷新中和刷新后，Log、文件、详情和 Diff 区域像素差异为零。详见 loading/final-pixels.txt、verify-final-render.log。
+
+## 工作树内容搜索（2026-12-19）
+
+实施前用独立 Windows 桌面 PlicoTest95e34ed5305b4274bc826e271795d991 核对 PID 17844，
+Rebased 1.1.20 (262.10968.SNAPSHOT)，独立配置，临时 plico-find-a1b1，main 一次提交
+（src/file.txt、lib/.gitignore），同级 bare remote，其余内容未跟踪。artifacts/search/
+下 rb-entry.png 是 Log，Swing 触发 FindInPath，运行时绑定 Ctrl+Shift+F。rb-empty.png
+空框，rb-results.png 输入 FindMe42 后项目范围 7 行，左侧高亮、右侧路径和行号，
+首行选中，下方源码预览。两层 node_modules 及 lib/tmp（嵌套忽略）都命中。
+右上勾选 File mask 输入 !*.txt，rb-mask.png 显示焦点移到掩码及 Nothing found。
+取消勾选并双击 src 结果关闭弹窗打开文件页（rb-open.png）。未实按键盘，取消、错误、
+加载和截断未实测。
+
+源码 detachhead/rebased ce76b45f93425c39f2a211f1174e6679c9ece0aa（非安装版本号），
+platform/platform-resources/src/keymaps/$default.xml 及 platform/lang-impl/src/com/intellij/find/
+下 actions/FindInPathAction.java → findInProject/FindInProjectManager.java 按项目打开。
+impl/FindPopupPanel.java 改输入或掩码撤销调度，100ms 后搜索，Enter/双击导航并关闭；
+FindPopupSearchState.kt 新查询重置分页与去重。FindInProjectUtil.java 解析逗号与否定掩码，
+FindInProjectTask.java 对文件名匹配，按项目索引和范围处理排除、取消、二进制与过大文件。
+Plico 在 src/ui/worktree_search.rs 用独立对话框保留标题、右上排除、查询、项目结果
+和选中预览，按需求单击即打开，复用 open_project_file_in 和 jump_to_line。
+src/worktree_search.rs 只查磁盘，按行限量，不建索引，排除扩展到目录，强制跳过依赖、
+Git 元数据与项目忽略项。WSL 本地扫描独立于 Git 会话。暂不提供其他范围、替换和结果窗口。
+
+实施后在同一临时仓库和 legion-wsl 的 /tmp/plico-find-d3l13k1g，独立桌面隐藏窗口
+（show/focus 均 false），测试副本 DirectX 读回 2858×1526。派发快捷键、在输入组件
+设置文本并触发 Change。artifacts/search/pl-{entry,empty,results,none,exclude,select,open}.png
+依次记录 Log、空框、4 个匹配、排除 *.txt 后无结果、排除 generated 剩 3 行、下移、
+回车打开 src/file.txt 第 3 行。pl-click.png 单击中文路径，pl-escape.png 关闭后保留文件页。
+pl-wsl{,-exclude,-open}.png 同样 4→3，深层另有 4096 个被排除文件。pl-cap.png 为另加
+501 行后显示上限 500，pl-error.png 为超长查询。右上排除直接输入逗号分隔的目录或
+glob，列表左列行号、按文件连续显示并在组首标路径，底部仅预览选中片段。磁盘与草稿
+行号可能不同，打开复用草稿。单次后台扫描，UTF-8、5 MiB/文件、片段 240 字符、深度
+64。WSL 仅共用 UNC 解析，独立 Python 3 和 rg --files，缺工具报错，无 UNC 遍历回退。
+已核对结构与操作，未验证真键盘、滚动、不同 DPI、可见窗口与像素级一致性。
+剪枝对照见 artifacts/bench.log。深层同一目录 4097 个小文件，轮换 node_modules、
+改名 ordinary、显式排除 ordinary，查询无命中，debug 核心入口各三次中位数分别为
+Windows 10/1166/7 ms，WSL 388/991/370 ms（含进程与解析，不含 UI，回归并行中）。

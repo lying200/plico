@@ -26,6 +26,7 @@ actions!(
         JumpToSource,
         CopyHash,
         EditCommitMessage,
-        Find
+        Find,
+        FindInFiles
     ]
 );

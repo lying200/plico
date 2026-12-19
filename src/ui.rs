@@ -56,6 +56,7 @@ mod tag_general;
 mod text_merge;
 mod tool_rail;
 mod unshallow_notice;
+mod worktree_search;
 mod worktree_sync;
 mod worktrees;
 
@@ -112,6 +113,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-f7", PreviousChange, Some("Review")),
         KeyBinding::new("ctrl-shift-c", CopyHash, Some("Review")),
         KeyBinding::new("ctrl-f", Find, Some("Review")),
+        KeyBinding::new("ctrl-shift-f", FindInFiles, Some("Review")),
     ]);
 }
 #[derive(Clone)]
@@ -128,6 +130,7 @@ struct NavigationNotice {
 }
 
 pub struct Review {
+    search_panel: Option<WeakEntity<worktree_search::Panel>>,
     reword_gate: Option<Entity<reword::Gate>>,
     updates: auto_refresh::AutoRefresh,
     startup_report: Option<Arc<crate::startup_report::Probe>>,
@@ -448,6 +451,7 @@ impl Review {
             log_files_options: layout_preferences::load_log_files_options(),
             file_preview: layout_preferences::load_file_preview(),
             settings_open: false,
+            search_panel: None,
             settings_session: 0,
             settings_draft: None,
             message: String::new(),
@@ -846,6 +850,7 @@ impl Render for Review {
                 if let Some(tab) = s.active_diff_index().and_then(|i| s.tabs.get(i)) { tab.update(cx, |t, cx| t.navigate(false, w, cx)); } else { if let Some(p) = &s.local_preview { p.update(cx, |p, cx| p.navigate(false, w, cx)); } }
             }))
             .on_action(cx.listener(|s, _: &crate::project_view::SaveFile, _, cx| { drop(s.documents.save_all(cx)); }))
+            .on_action(cx.listener(|s, _: &FindInFiles, w, cx| s.find_in_files(w, cx)))
             .on_action(cx.listener(|s, _: &Find, w, cx| {
                 if s.branch_popup.open {
                     s.branch_popup.search_editing = true;

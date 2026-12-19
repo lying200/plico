@@ -22,7 +22,7 @@ const AGENT: &str = include_str!("wsl_bridge.py");
 
 // Do not use canonicalize or a case-folded recent-project key. Both can
 // collapse distinct Linux roots. Restrict conversion to unambiguous UNC.
-fn location(path: &Path) -> Option<(String, String)> {
+pub(crate) fn location(path: &Path) -> Option<(String, String)> {
     let unc = path.to_str()?.replace('/', "\\");
     let mut rest = unc.strip_prefix(r"\\")?;
     if rest.get(..6)?.eq_ignore_ascii_case("?\\UNC\\") {

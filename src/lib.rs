@@ -233,6 +233,7 @@ pub mod tag_create;
 
 pub mod tag_push;
 
+pub mod worktree_search;
 pub mod worktrees;
 
 pub mod branch_compare;

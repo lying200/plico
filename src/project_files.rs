@@ -525,7 +525,7 @@ fn git_admin(name: &std::ffi::OsStr) -> bool {
         name == ".git"
     }
 }
-fn linked(metadata: &fs::Metadata) -> bool {
+pub(crate) fn linked(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

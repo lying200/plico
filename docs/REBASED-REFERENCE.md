@@ -40,6 +40,37 @@ Plico Windows 隔离桌面原生 GPUI 同仓同查询见 `artifacts/search/visua
 打开、重开（selected、opened、reopened），标题至列表裁图一致，双 Shift 输入为空
 （files），再查仍恢复（again）。输入替换和草稿复用另由 GPUI 测试覆盖；未测滚轮。
 
+## 项目搜索排除范围
+
+实施前同版 Windows Rebased，沿用上节临时仓库，独立桌面 PlicoTest24daa552f43e40f0a9dc5e0c8c90c0c0
+与 PlicoTestb0e21e7cdd6f468ea8ef16a7e3c4292b，artifacts/search/memory/rb-*.png。
+查找的 Scope → …（scope、scopes），添加 Local（add），Pattern 下选 generated 并
+Exclude Recursively（local、exclude）得到 !file[plico-memory-a1b1]:generated//*。
+错误模式有红字（patterns），改回有效值并 OK 后命中 53 → 52（applied）。
+重启后 Files 右上范围列表仍有 Local files，选中后 Demo.txt 从 7 项变为 6 项
+（filesreopen、fileslist2、filesactive）。查找默认项目范围仍有 53 项（afterrestart），
+再次编辑可删除自定义范围（editscope、removed、restored）。未实测更改 IDE 模块根。
+同一 ce76b45f 上游 platform/lang-impl 的 FindPopupScopeUIImpl → ScopeChooserCombo →
+ScopeEditorPanel.doExcludeSelected 按排除集合取交集，见 ScopeEditorPanelTest；
+FilePatternPackageSet 匹配项目相对路径，FindInProjectScopeService 保存范围名。
+platform/searchEverywhere 的 SeScopeChooserActionProvider 和 SeTargetItemsProvider 按 ID
+切换范围。另核对 MarkExcludeRootAction、UnmarkRootAction 及 MarkExcludeRootActionTest，
+这条路径修改模块内容根，非本功能。Plico 仅实现一组自动共用的本地项目排除；
+两处范围入口都可编辑、确认、清除。保留逗号分隔的目录和 glob，不实现模块及范围表达式，
+不写工作树，临时排除额外叠加。
+
+Plico 的两处入口见 `ui/worktree_search/scope.rs`。在 `worktree_search/exclusions.rs`
+按工作树分开保存到用户设置，`worktree_search::patterns` 在遍历前合并两组各限 512
+字节的规则，Windows 与 WSL 共用。原生 GPUI 隔离桌面验收见 `artifacts/search/`。
+同仓 `visual-scope1/` 的 initial、local、invalid、applied、combined、files 显示右侧
+临时排除、范围行及 Files 右上项目入口。非法 glob 留在编辑框报错，保存 generated
+再临时排除 *.map，FindMe42 从 50 → 49 → 48。重启换中文浅色 `visual-scope2/`
+（empty、reopened、settings、changed、removed、restored）只继承项目规则；双 Shift
+再加“中文 目录”并点击确定，Demo.txt 从 3 → 2，清空确认后恢复 4，全文恢复 50。
+在 legion-wsl 临时仓库 `visual-scope-wsl/`（initial、applied、combined、opened、
+reopened、files）两项项目排除及一项临时排除使全文 4 → 2 → 1，打开 src/file.txt:3
+后重开仍为 1，双 Shift 有 2 项。按键和点击由隔离原生窗口分派，文本通过输入状态注入。
+
 ## 双 Shift 定位文件（2026-12-19）
 
 实施前核对 Windows Rebased 1.1.20 (262.10968.SNAPSHOT)，独立配置和桌面

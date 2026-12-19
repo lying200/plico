@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+pub mod exclusions;
 mod humps;
 mod names;
 pub use names::{FileMatch, NAME_LIMIT};
@@ -103,6 +104,39 @@ enum Target {
     Files(names::Matcher),
 }
 
+fn validate_line(text: &str) -> Result<(), String> {
+    if text.len() > 512 || text.contains(['\r', '\n', '\0']) {
+        return Err(INVALID_INPUT.into());
+    }
+    Ok(())
+}
+
+fn patterns(
+    root: &Path,
+    project: &str,
+    temporary: &str,
+) -> Result<(Override, Vec<String>), String> {
+    let mut builder = OverrideBuilder::new(root);
+    let mut masks = vec!["!.git".to_owned(), "!node_modules/".to_owned()];
+    for part in project
+        .split(',')
+        .chain(temporary.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let pattern = part.replace('\\', "/");
+        // An excluded subtree must be pruned at its root, even for "dist/**".
+        let mask = if let Some(dir) = pattern.strip_suffix("/**") {
+            format!("!{dir}/")
+        } else {
+            format!("!{pattern}")
+        };
+        builder.add(&mask).map_err(|e| e.to_string())?;
+        masks.push(mask);
+    }
+    Ok((builder.build().map_err(|e| e.to_string())?, masks))
+}
+
 fn scan(
     root: &Path,
     query: &str,
@@ -118,13 +152,8 @@ fn scan(
     if query.is_empty() {
         return Ok(Results::default());
     }
-    if query.len() > 512
-        || exclude.len() > 512
-        || query.contains(['\r', '\n', '\0'])
-        || exclude.contains(['\r', '\n', '\0'])
-    {
-        return Err(INVALID_INPUT.into());
-    }
+    validate_line(query)?;
+    validate_line(exclude)?;
     let _slot = loop {
         match SCANNER.try_lock() {
             Ok(lock) => break lock,
@@ -156,25 +185,12 @@ fn scan(
             Target::Files(names)
         }
     };
-    let mut builder = OverrideBuilder::new(root);
-    #[cfg(windows)]
-    let mut masks = vec!["!.git".to_owned(), "!node_modules/".to_owned()];
-    for part in exclude.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let pattern = part.replace('\\', "/");
-        // An excluded subtree must be pruned at its root, even for "dist/**".
-        let mask = if let Some(dir) = pattern.strip_suffix("/**") {
-            format!("!{dir}/")
-        } else {
-            format!("!{pattern}")
-        };
-        builder.add(&mask).map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        masks.push(mask);
-    }
+    let project = exclusions::load(root)?;
+    let (exclude, _masks) = patterns(root, &project, exclude)?;
     #[cfg(windows)]
     {
         if let Some((distro, path)) = crate::git::wsl_location(root) {
-            return wsl::search(&distro, &path, query, &masks, cancel, target);
+            return wsl::search(&distro, &path, query, &_masks, cancel, target);
         }
         let unc = root
             .to_string_lossy()
@@ -192,7 +208,7 @@ fn scan(
         root,
         cancel,
         target,
-        exclude: builder.build().map_err(|e| e.to_string())?,
+        exclude,
         rules: vec![],
         results: Results::default(),
         visit,

@@ -91,6 +91,51 @@ fn prunes_before_opening_even_without_ignore_files() {
 }
 
 #[test]
+fn project_exclusions_are_shared_but_temporary_patterns_are_local() {
+    let f = Fixture::new();
+    let other = Fixture::new();
+    for dir in ["生成 目录", "src", "test", "web/out", "node_modules"] {
+        f.write(&format!("{dir}/Demo.rs"), "needle");
+    }
+    f.write("web/Demo.map", "needle");
+    other.write("生成 目录/Demo.rs", "needle");
+    let rules = r"生成 目录, web\out\**, *.map";
+    let cancel = Cancel::default();
+    exclusions::save(&f.0, rules).unwrap();
+    assert_eq!(exclusions::load(&f.0).unwrap(), rules);
+    assert!(exclusions::load(&other.0).unwrap().is_empty());
+    let text = run(&f.0, "needle", "test", &cancel, |p| {
+        for dir in ["生成 目录", "test", "web/out", "node_modules"] {
+            assert!(!p.starts_with(f.0.join(dir)));
+        }
+    })
+    .unwrap();
+    assert_eq!(text.hits.len(), 1);
+    assert_eq!(text.hits[0].path, Path::new("src/Demo.rs"));
+    let names = scan(&f.0, "Demo", Scope::Files(None), &cancel, |p| {
+        assert!(!p.starts_with(f.0.join("生成 目录")) && !p.starts_with(f.0.join("web/out")));
+    })
+    .unwrap();
+    assert_eq!(names.files.len(), 2);
+    assert_eq!(
+        search(&other.0, "needle", "", &cancel).unwrap().hits.len(),
+        1
+    );
+    for invalid in ["[a-z", "a\nb", &"x".repeat(513)] {
+        assert!(exclusions::save(&f.0, invalid).is_err());
+        assert_eq!(exclusions::load(&f.0).unwrap(), rules);
+    }
+    exclusions::save(&f.0, "src").unwrap();
+    assert_eq!(search(&f.0, "needle", "", &cancel).unwrap().hits.len(), 4);
+    exclusions::save(&f.0, "").unwrap();
+    assert!(exclusions::load(&f.0).unwrap().is_empty());
+    assert_eq!(
+        find_files(&f.0, "Demo", None, &cancel).unwrap().files.len(),
+        5
+    );
+}
+
+#[test]
 fn nested_ignore_rules_and_negation_apply_before_read() {
     let f = Fixture::new();
     f.write(".git/info/exclude", "local/\n");

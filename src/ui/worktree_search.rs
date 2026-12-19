@@ -2,6 +2,7 @@ use super::*;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
 use plico::worktree_search::{self as scanner, Hit, Results};
 mod file_list;
+mod scope;
 
 const HIT_HEIGHT: f32 = 24.;
 
@@ -39,6 +40,8 @@ pub(super) struct Panel {
     query: Entity<InputState>,
     exclude: Entity<InputState>,
     exclude_enabled: bool,
+    project_exclusions: Result<String, String>,
+    scope_editor: Option<Entity<scope::Editor>>,
     token: Cancel,
     task: Task<()>,
     loading: bool,
@@ -482,7 +485,7 @@ impl Render for Panel {
                     .child(
                         crate::ui_style::checkbox("search-enable-exclude", cx)
                             .checked(self.exclude_enabled)
-                            .label(t("Exclude"))
+                            .label(t("Temporary exclusions"))
                             .on_click(cx.listener(|s, enabled, w, cx| {
                                 s.exclude_enabled = *enabled;
                                 if *enabled {
@@ -513,6 +516,7 @@ impl Render for Panel {
                             .py(px(2.))
                             .child(t("In Project")),
                     )
+                    .child(self.scope_button(cx))
                     .when(current.is_some(), |v| {
                         v.child(
                             div()
@@ -574,7 +578,12 @@ impl Render for Panel {
 impl Review {
     pub(super) fn close_worktree_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(panel) = self.search_panel.take().and_then(|p| p.upgrade()) {
-            panel.update(cx, |s, _| s.stop());
+            panel.update(cx, |s, cx| {
+                s.stop();
+                if s.scope_editor.take().is_some() {
+                    w.close_dialog(cx);
+                }
+            });
             w.close_dialog(cx);
         }
     }
@@ -624,6 +633,8 @@ impl Review {
                 query,
                 exclude,
                 exclude_enabled: memory.is_some_and(|m| m.enabled),
+                project_exclusions: scanner::exclusions::load(&self.repo.path),
+                scope_editor: None,
                 token: Cancel::default(),
                 task: Task::ready(()),
                 loading: false,
@@ -831,6 +842,87 @@ mod tests {
             )
         });
         cx.simulate_keystrokes("escape");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[gpui::test]
+    fn shared_project_scope_validates_saves_and_clears(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("plico-scope-{}", std::process::id()));
+        for dir in ["生成 目录", "tests", "src"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("Demo.txt"), "needle").unwrap();
+        }
+        cx.update(gpui::component::init);
+        cx.update(crate::ui::init);
+        let mut review = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Review::new(PathBuf::new(), 100, None, w, cx));
+            review = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let review = review.unwrap();
+        cx.update(|w, cx| {
+            review.update(cx, |s, cx| {
+                s.welcome = false;
+                s.repo = Repository::new(&root);
+                s.focus.focus(w, cx);
+                cx.notify();
+            })
+        });
+        settle(cx);
+        cx.simulate_keystrokes("ctrl-shift-f");
+        settle(cx);
+        cx.simulate_input("needle");
+        settle(cx);
+        let panel = review.read_with(cx, |s, _| {
+            s.search_panel.as_ref().unwrap().upgrade().unwrap()
+        });
+        let edit = |panel: &Entity<Panel>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| panel.update(cx, |p, cx| p.edit_scope(w, cx)));
+            settle(cx);
+        };
+        let token = panel.read_with(cx, |p, _| {
+            assert_eq!(p.results.hits.len(), 3);
+            p.token.clone()
+        });
+        edit(&panel, cx);
+        cx.simulate_input("[bad");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        panel.read_with(cx, |p, _| assert!(p.scope_editor.is_some()));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        panel.read_with(cx, |p, _| assert!(p.scope_editor.is_none()));
+        assert!(!token.cancelled());
+        edit(&panel, cx);
+        cx.simulate_input("生成 目录");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(token.cancelled());
+        assert_eq!(scanner::exclusions::load(&root).unwrap(), "生成 目录");
+        panel.read_with(cx, |p, _| assert_eq!(p.results.hits.len(), 2));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        tap(cx);
+        tap(cx);
+        settle(cx);
+        cx.simulate_input("Demo");
+        settle(cx);
+        let files = review.read_with(cx, |s, _| {
+            s.search_panel.as_ref().unwrap().upgrade().unwrap()
+        });
+        files.read_with(cx, |p, _| assert_eq!(p.results.files.len(), 2));
+        edit(&files, cx);
+        cx.simulate_keystrokes("ctrl-a backspace enter");
+        settle(cx);
+        files.read_with(cx, |p, _| assert_eq!(p.results.files.len(), 3));
+        assert!(scanner::exclusions::load(&root).unwrap().is_empty());
+        edit(&files, cx);
+        cx.update(|w, cx| {
+            review.update(cx, |s, cx| s.open_repository(root.join("src"), w, cx));
+            assert!(!w.has_active_dialog(cx));
+        });
+        cx.run_until_parked();
         fs::remove_dir_all(root).unwrap();
     }
 

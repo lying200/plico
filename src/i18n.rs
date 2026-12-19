@@ -91,7 +91,15 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Files" => "文件",
         "Project Files" => "项目文件",
         "Top files" => "仅显示前",
-        "Exclude" => "排除",
+        "Temporary exclusions" => "临时排除",
+        "Project Exclusions" => "项目排除",
+        "Excluded patterns" => "排除规则",
+        "Separate folders and globs with commas. Clear to remove project exclusions." => {
+            "目录和通配符用英文逗号分隔。清空后确定可移除项目排除规则。"
+        }
+        "Saved locally for Find in Files and double Shift in this project." => {
+            "仅保存在本机，适用于本项目的全文搜索和双 Shift 文件查找。"
+        }
         "e.g. generated, *.map" => "例如 generated, *.map",
         "Type search query to find in files" => "输入搜索内容以在文件中查找",
         "In Project" => "在项目中",

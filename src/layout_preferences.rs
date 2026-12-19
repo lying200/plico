@@ -183,7 +183,7 @@ pub fn save_branch_preview(root: &Path, bottom: bool, shown: bool) -> std::io::R
     save_project_boolean(&path, &key, shown)
 }
 
-fn settings_path() -> Option<PathBuf> {
+pub(crate) fn settings_path() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(not(windows))]

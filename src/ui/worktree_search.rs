@@ -710,10 +710,26 @@ mod tests {
         settle(cx);
         cx.simulate_input("tests/Demo:2");
         settle(cx);
-        let position = cx.debug_bounds("quick-file-0").unwrap().center();
-        cx.simulate_mouse_move(position, None, Default::default());
+        // Advancing the executor fires the search debounce, but the dialog's
+        // slide animation uses wall time. Recheck the row after hovering.
+        let start = std::time::Instant::now();
+        let mut row = cx.debug_bounds("quick-file-0").unwrap();
+        let position = loop {
+            cx.simulate_mouse_move(row.center(), None, Default::default());
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            let next = cx.debug_bounds("quick-file-0").unwrap();
+            if row == next {
+                break next.center();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "quick file row still moving: {row:?} -> {next:?}"
+            );
+            row = next;
+        };
         cx.simulate_click(position, Default::default());
         settle(cx);
+        cx.update(|w, cx| assert!(!w.has_active_dialog(cx)));
         review.read_with(cx, |s, cx| {
             assert_eq!(s.file_tabs.len(), 1);
             assert!(s.file_tabs[0].read(cx).dirty(cx));

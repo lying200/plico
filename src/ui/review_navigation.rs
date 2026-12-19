@@ -92,11 +92,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("plico-review-nav-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let git = |args: &[&str]| {
-            let result = std::process::Command::new("git")
-                .current_dir(&root)
-                .args(args)
-                .output()
-                .unwrap();
+            let mut command = std::process::Command::new("git");
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+            let result = command.current_dir(&root).args(args).output().unwrap();
             assert!(
                 result.status.success(),
                 "{}",
@@ -211,6 +210,22 @@ mod tests {
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
+        // A new jump supersedes the metadata check without consuming Back.
+        cx.update(|w, cx| {
+            review.update(cx, |s, cx| {
+                s.review_navigate(false, w, cx);
+                assert_eq!(s.review_history.back.len(), 2);
+                let pending = s.source_token.clone();
+                assert!(!pending.cancelled());
+                s.navigate_project_file(root.clone(), "b.txt".into(), Some(40), true, w, cx);
+                assert!(pending.cancelled());
+            });
+        });
+        cx.run_until_parked();
+        review.read_with(cx, |s, cx| {
+            assert!(s.review_place(cx).unwrap().same(&assert_file("b.txt", 40)));
+            assert_eq!(s.review_history.back.len(), 2);
+        });
         cx.simulate_keystrokes("ctrl-alt-left");
         cx.run_until_parked();
         review.read_with(cx, |s, cx| {
@@ -416,6 +431,16 @@ impl Review {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.resume_review_navigation(forward, None, window, cx);
+    }
+
+    fn resume_review_navigation(
+        &mut self,
+        forward: bool,
+        checked: Option<(Place, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_review_navigate(forward)
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
@@ -432,9 +457,12 @@ impl Review {
         {
             return;
         }
-        self.source_token.cancel();
-        self.source_generation += 1;
-        self.source_task = Task::ready(());
+        if checked.is_none() {
+            self.source_token.cancel();
+            self.source_token = Cancel::default();
+            self.source_generation += 1;
+            self.source_task = Task::ready(());
+        }
         let current = self.review_place(cx);
         let destination = loop {
             let stack = if forward {
@@ -468,9 +496,38 @@ impl Review {
                     let document = document.read(cx);
                     document.edited || document.pending(cx)
                 });
-                if !pending_document && !root.join(path).is_file() {
+                if pending_document {
+                    break place;
+                }
+                if let Some((_, exists)) = checked.as_ref().filter(|(p, _)| p.same(&place)) {
+                    if *exists {
+                        break place;
+                    }
                     continue;
                 }
+                // UNC and WSL metadata may block. Keep Back/Forward intact until
+                // the same source request resumes at the same editor position.
+                let file = root.join(path);
+                stack.push_back(place.clone());
+                let generation = self.source_generation;
+                let token = self.source_token.clone();
+                self.source_task = cx.spawn_in(window, async move |this, wx| {
+                    let exists = wx
+                        .background_spawn(async move { !token.cancelled() && file.is_file() })
+                        .await;
+                    let _ = this.update_in(wx, |s, w, cx| {
+                        if s.source_generation != generation {
+                            return;
+                        }
+                        match (current, s.review_place(cx)) {
+                            (None, None) => {}
+                            (Some(old), Some(now)) if old.same(&now) => {}
+                            _ => return,
+                        }
+                        s.resume_review_navigation(forward, Some((place, exists)), w, cx);
+                    });
+                });
+                return;
             }
             break place;
         };

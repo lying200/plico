@@ -109,7 +109,10 @@ fn local_lines_and_nested_worktrees() {
     let token = Cancel::default();
     let query = |row| lookup(&dir, &path, &fs::read(&file).unwrap(), row, &token).unwrap();
     let git = |args: &[&str]| {
-        let result = Command::new("git")
+        let mut command = Command::new("git");
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+        let result = command
             .current_dir(&root)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", dir.join("no-config"))

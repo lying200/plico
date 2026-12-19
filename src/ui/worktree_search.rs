@@ -1105,6 +1105,16 @@ mod tests {
             assert!(editor.read(cx).text().to_string().contains("draft "));
             assert_eq!(editor.read(cx).cursor_position().line, 1);
         });
+        for (key, line) in [("ctrl-alt-left", 3), ("ctrl-alt-right", 1)] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            review.read_with(cx, |s, cx| {
+                assert_eq!(s.file_tabs.len(), 1);
+                assert!(s.file_tabs[0].read(cx).dirty(cx));
+                assert_eq!(editor.read(cx).cursor_position().line, line);
+                assert_eq!(s.search_memory.as_ref().unwrap().query, "need");
+            });
+        }
         cx.simulate_keystrokes("ctrl-shift-f");
         cx.run_until_parked();
         cx.simulate_input("abc");

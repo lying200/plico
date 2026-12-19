@@ -1,4 +1,4 @@
-//! Bounded Push change batches. See docs/PERFORMANCE-AUDIT-20261029.md.
+//! Bounded Push change batches. See docs/REBASED-REFERENCE.md (Fetch / Update / Push, 2026-10-29).
 use super::*;
 use std::io::{self, BufRead, BufReader};
 

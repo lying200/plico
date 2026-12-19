@@ -2,7 +2,7 @@
 
 长期可复用的项目知识统一放在 [docs/](docs/) 下，优先补充已有文档，无需为每个需求新建文档。
 
-本项目是 Windows 优先、低内存、以审阅为主的 Git 客户端，支持用户显式触发的基础 Git 操作。当前范围与顺序以 [PLAN.md 的“侧栏、提交与历史整理增量”](PLAN.md#侧栏提交与历史整理增量2026-10-17) 为准；既有功能与低内存验收继续保留。
+本项目是 Windows 优先、低内存、以审阅为主的 Git 客户端，支持用户显式触发的基础 Git 操作。产品范围、优先级与验收见 [PLAN.md](PLAN.md)。
 
 ## Rebased 源码对照
 
@@ -21,11 +21,11 @@
 
 每个相关改动在计划或实现记录中留下：参考 commit、源码路径／类、提取出的规则、本地实现位置、保留的差异及理由。先读取 [docs/REBASED-REFERENCE.md](docs/REBASED-REFERENCE.md) 中的入口，再深入所改功能；未读到的文件仅是线索，不能作为已验证结论。参考 checkout 可以放在工作区外；临时目录缺失时重新获取，不能跳过源码对照。记录源码版本与已安装 Rebased 版本的区别。
 
-将必要行为翻译成轻量实现，按需加载 Diff，限制历史及缓存规模。复用代码或资源时保留许可证和来源。界面控件必须有真实行为，浏览保持只读；fetch、pull、push、指定 commit checkout、Commit／Amend 和多选 Squash 属于已授权的产品开发范围；文件浏览器保持只读。测试写操作使用临时仓库与本地 bare remote。
+将必要行为翻译成轻量实现，按需加载 Diff，限制历史及缓存规模。复用代码或资源时保留许可证和来源。界面控件必须有真实行为，浏览保持只读；fetch、pull、push、指定 commit checkout、Commit／Amend 和多选 Squash 属于已授权的产品开发范围；工作区源码与 Commit Diff 的工作区内容支持基础编辑和保存，历史及暂存快照保持只读。测试写操作使用临时仓库与本地 bare remote。
 
 ## Git 写操作源码依据
 
-实现 Pull／Push 前必须读取 Rebased 对应操作、选项、结果解析和测试，按其行为翻译到 Rust，不能自行设计替代流程。Fetch／checkout 同样对照源码。修改 Commit／Amend、Log 多选或 Squash 前，读取对应 action、提交／历史重写流程与测试；特别确认勾选范围、index 保留、HEAD 复验、历史选择限制与失败恢复，入口见 docs/REBASED-REFERENCE.md。为每个功能记录上游规则、测试场景、本地映射与差异；候选文件路径不算已确认行为。具体范围和验收见 PLAN.md 的功能优先增量。
+实现 Pull／Push 前必须读取 Rebased 对应操作、选项、结果解析和测试，按其行为翻译到 Rust，不能自行设计替代流程。Fetch／checkout 同样对照源码。修改 Commit／Amend、Log 多选或 Squash 前，读取对应 action、提交／历史重写流程与测试；特别确认勾选范围、index 保留、HEAD 复验、历史选择限制与失败恢复，入口见 docs/REBASED-REFERENCE.md。为每个功能记录上游规则、测试场景、本地映射与差异；候选文件路径不算已确认行为。具体范围和验收见 PLAN.md 的 Git 操作与恢复。
 
 ## 逐功能像素级还原
 

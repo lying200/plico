@@ -6,21 +6,23 @@
 
 下文既有实现记录默认参考 `4aec35256d765c217aa0d662b82ac4e860c396fd`，除非章节另有说明；不能将旧记录追溯改成新快照。旧临时路径 `/tmp/gitui-rebased-reference` 不再作为长期入口。源码快照不代表宿主机安装版本；本轮未核对已安装 Rebased 版本，也不声称完成原生 UI 验收。
 
+当前范围和验收见 [项目计划](../PLAN.md)，查询开销和诊断方法见[架构说明](ARCHITECTURE.md#查询成本与证据)。下文保留各轮当时的验证范围。已归档资料可在仓库根目录用 `git show 提交号:文件路径` 查阅。下文 2026-10-29 至 30 日记录中的“性能审计”指 `1a2d98f:docs/PERFORMANCE-DESIGN-AUDIT-20261029.md`，原生操作速度对照单列如下。
+
 ## Fetch / Update / Push 速度对照（2026-10-29）
 
 性能审计推进阶段 1：`src/performance_trace.rs` 及 read_stream/operation_process/queue
 加入默认关闭的有界诊断，参照 `GitHandler.java::runInCurrentThread/logTime` 的 command
 span；保留本地 Job、取消、输出上限与所有 Git 行为。详细范围、未完成项及验证证据见
-[推进记录](PERFORMANCE-DESIGN-AUDIT-20261029.md#推进记录阶段-1-后端观测基础)。
+性能设计审计的“推进记录：阶段 1 后端观测基础”。
 
-后续在 `6f2b454` 基线上完成了[性能设计审计](PERFORMANCE-DESIGN-AUDIT-20261029.md)：
+后续在 `6f2b454` 基线上完成了性能设计审计：
 独立分解进程成本、状态重复读取、Log 多选 N+1、刷新失效范围和 status 缓存取舍。
 该轮只增加诊断工具和分析，没有修改产品行为。特别补充了 Trace2 开关的对照：本机
 开启追踪会明显增加短命令耗时，下面原有追踪数据继续作为命令链证据，不等同于无追踪
 用户响应时间。参考版本、已读源码、测量边界及分阶段建议见该报告。
 
 原生操作记录、截图路径与分析、Trace2 口径和数据见
-[Windows 操作速度排查](PERFORMANCE-AUDIT-20261029.md)。安装版 Rebased 1.1.22 /
+`git show 1a2d98f:docs/PERFORMANCE-AUDIT-20261029.md`。安装版 Rebased 1.1.22 /
 `262.10968.SNAPSHOT`，源码参考 `245042348669114adb8e24e5b0fc0ce73763f3c4`；
 原版 Plico 为 preview.13 release 包。先在独立临时仓库和本地 bare remote 实测空 Fetch、
 单提交 Update Project（Merge）、1/20 提交 Push，再核对源码并实现；未触碰用户仓库。
@@ -775,9 +777,9 @@ Reflog 为本地恢复浏览器；本次在上游 git4idea 树中未定位到同
 
 ## 记录要求
 
-每阶段补充已读取源码路径与规则、原生截图、Rust 实现位置和验证结果。对照的是用户需要的交互和状态语义；为内存优化采用轻量状态或按需重载时，明确记录行为是否发生变化。具体任务和验收只维护在 PLAN.md 的 R1–R3，避免两份清单漂移。
+每阶段补充已读取源码路径与规则、原生截图、Rust 实现位置和验证结果。对照的是用户需要的交互和状态语义；为内存优化采用轻量状态或按需重载时，明确记录行为是否发生变化。审阅与编辑范围见 [R1–R3](../PLAN.md#r1-过滤与布局)，验收以[当前标准](../PLAN.md#验收标准)为准。
 
-修改 Branch／User／Date 过滤菜单或 Diff Tab 时，先查看[用户截图索引](../artifacts/rebased-user-reference/README.md)。四张原图保存于仓库，包含级联菜单、预设项及独立 Diff Tab；索引区分截图可见事实、已确认源码语义和仍待核对的行为。此前 Branch 平铺搜索弹窗与此结构不符，仍需替换，不能视为视觉验收通过。
+修改 Branch／User／Date 过滤菜单或 Diff Tab 时，按[实机验证约定](../AGENTS.md)重新核对入口和状态。早期四张用户截图记录了级联菜单、预设项及独立 Diff Tab，当时的 Branch 平铺搜索弹窗与参考结构不符。原索引路径 `artifacts/rebased-user-reference/README.md` 属于本地资料，未随 Git 分发，不能替代实机验收。
 
 ## R1 单一查询入口（2026-10-15）
 
@@ -2827,7 +2829,7 @@ Windows 原生验收：独立本地 fixture 中，右键未选中目录后的剪
 
 发现并修复事件即时分发后的 IO 回归：`Documents::observe_disk` 原先即使路径不相关也会启动 stamp 读取，文件事件还会重置两秒检查计时。本地 `src/editing/external.rs` 改为命中事件路径或周期到期才检查；`src/worktree_events.rs::Schedule` 分别管理两秒文档检查与三十秒仓库兜底，普通文件事件不修改期限；`src/ui/worktree_sync.rs` 负责将两者接入同一事件循环。仍保留 GPUI／notify 轻量实现，不移植 IDE VFS；未测量异机 Windows→WSL 性能，不将该回归修复等同于全仓 Git status 提速。
 
-`src/changes_refresh.rs::ChangesRefresh` 持有具体本地更改查询、取消令牌、合并请求和 300ms 延迟提示，向 LocalView 提供只读状态与结果事件。`src/local_view.rs` 保留树模型、提交范围、草稿、写操作及结果应用；控制器销毁取消查询，查询失败保留已加载列表。不把此模块推广成全局任务框架，300ms 可见反馈依然是本地抑制闪烁的选择。领域术语和架构评估分别记录于 CONTEXT.md、docs/ARCHITECTURE.md。
+`src/changes_refresh.rs::ChangesRefresh` 持有具体本地更改查询、取消令牌、合并请求和 300ms 延迟提示，向 LocalView 提供只读状态与结果事件。`src/local_view.rs` 保留树模型、提交范围、草稿、写操作及结果应用；控制器销毁取消查询，查询失败保留已加载列表。不把此模块推广成全局任务框架，300ms 可见反馈依然是本地抑制闪烁的选择。领域术语见 [CONTEXT.md](../CONTEXT.md)，当时的架构评估见 `1a2d98f:docs/ARCHITECTURE.md`。
 
 自动验证：新回归 `unrelated_events_do_not_schedule_open_document_io` 在修前失败、修后通过；独立时钟覆盖连续事件不推迟／加速兜底。控制器测试覆盖十次请求合并、300ms 延迟、失败保留加载状态、结束不残留提示和销毁取消；LocalView 测试通过生产订阅接线验证真实结果交付、旧列表保留与树区域尺寸不变。206 项库测试、2 项真实文件监听集成测试、38 项桌面测试通过；桌面测试仍排除上一轮已经在原始 HEAD 复现的 `releasing_diff_clears_padding_from_retained_source`，不宣称完整桌面测试全绿。
 
@@ -3046,7 +3048,7 @@ Windows 原生收尾：reword 7 项通过（另 1 项是 Unix hook fixture），
 
 ## 已实现功能横向检查与 Commit Diff 对齐（2026-10-21）
 
-完整覆盖表、证据等级、保留差异与优先级见 [REBASED-ALIGNMENT.md](REBASED-ALIGNMENT.md)。参考仍为 `4aec35256d765c217aa0d662b82ac4e860c396fd`，现场安装 Rebased 1.1.20；本轮不声称二者是同一版本，也不声称所有功能像素／边界已穷举验收。
+当时的覆盖表、证据等级、保留差异与优先级见 `1a2d98f:docs/REBASED-ALIGNMENT.md`。参考仍为 `4aec35256d765c217aa0d662b82ac4e860c396fd`，现场安装 Rebased 1.1.20；本轮不声称二者是同一版本，也不声称所有功能像素／边界已穷举验收。
 
 本轮实际读取 `SimpleLocalChangeListDiffViewer.kt::createTitles/getStatusTextMessage`、`LocalTrackerDiffUtil.kt::ExcludeAllCheckboxPanel/PartiallyExcludeSelectedLinesFromCommitAction/getStatusText`、`DocumentTracker.kt::RangeExclusionState.countAffectedVisibleChanges` 和 Islands gutter checkbox SVG。规则与完整路径见横向检查文档。本地 `editable_diff/partial.rs`、`partial_selection.rs`、`diff_tab.rs`：文件总勾选移入右侧版本标题，删除额外的 25px 工具行；普通块按一处、拆分块按增删行显示差异数，全选时不追加 included 数；总勾选、块／行勾选与提交树继续共享 scope，父视图订阅选择变化。中栏采用上游中性 14px SVG，保留版权；右键包含／排除根据选区实际改变状态决定是否可用，无变更选区两项禁用。提交内容合成计数不受显示计数影响。没有为显示计数在每次绘制重新扫描完整 Diff。
 
@@ -3913,7 +3915,7 @@ History／Details 控制读取反馈，Navigation 保留旧比较并使用既有
 
 2026-10-22 原生补测已通过：对真实 Git log 仅在独立测试进程中加 8 秒延迟，
 在读取中切换 Diff 后返回日志可再次刷新，加载状态正常结束；同一新构建外部删除
-文件后错误 Diff 可关闭且不重建文件。截图与时序见 ARCHITECTURE.md 的原生补测记录
+文件后错误 Diff 可关闭且不重建文件。截图与时序见 `1a2d98f:docs/ARCHITECTURE.md` 的原生补测记录
 及 `artifacts/log-query-acceptance-20261022/`。此前黑屏导致的相关交互待验收已补齐。
 
 ### 现有行为核对第一轮：内置文本三方合并（2026-10-22）
@@ -4253,7 +4255,7 @@ Windows 构建与原生复测完成：Plico 在同一 fixture、同一配置下�
 
 ## 2026-10-23：Log 审计补充（本轮无产品改动）
 
-复核 4aec352 `VisiblePackRefresherImpl.java::computeState/getCommitCountUpdate`、`VcsLogFiltererImpl.kt::applyHashFilter`、`VcsLogGraphTable.java::updateDataPack` 与 `SelectionSnapshot.kt`。本地对应 `ui/log_query.rs`、`ui/repository.rs`、`ui/log_selection.rs`、`history.rs`、`ui/log_viewport.rs`。过滤替换取消旧请求、分页固定 roots、详情完成身份门槛均有代码与回归证据。完整范围、测试重合及未验证项见 AUDIT-2026-10-23.md。
+复核 4aec352 `VisiblePackRefresherImpl.java::computeState/getCommitCountUpdate`、`VcsLogFiltererImpl.kt::applyHashFilter`、`VcsLogGraphTable.java::updateDataPack` 与 `SelectionSnapshot.kt`。本地对应 `ui/log_query.rs`、`ui/repository.rs`、`ui/log_selection.rs`、`history.rs`、`ui/log_viewport.rs`。过滤替换取消旧请求、分页固定 roots、详情完成身份门槛均有代码与回归证据。完整范围、测试重合及未验证项见 `1a2d98f:docs/AUDIT-2026-10-23.md` 的“Log 查询、分页与刷新源码审计”。
 
 保留差异重新明确：哈希消息扩展阶段未实现；上游刷新优先可见选中行作为滚动锚点，本地使用顶部可见行。后者待原生手测，本轮不自动化滚动、不声称完全一致。此次为源码与测试审计，没有新原生交互截图，不作为 UI 修改验收。
 
@@ -4305,7 +4307,7 @@ Windows OAuth 原生复测：本轮构建的 Plico-audit.exe PID12440，仅打�
 
 重新读取4aec352 GitLabOAuthService.kt::onCallback，接收FullHttpRequest，不能把还没收到字节的连接等同完整HTTP请求。本地authorize与finish_browser均忽略此平台差异；准备通过显式配置已接受socket为有时限的阻塞模式，保持listener本身非阻塞、取消和总期限复验。原生外观无改动；延迟分段请求回归将直接执行Windows测试程序，不能以Linux通过代替。
 
-上述TCP修复已实现于configure_callback_socket，两处调用共享平台模式配置。Windows正式分段请求回归先失败后通过，hosting 12项Windows/Linux均通过，详细日志与边界见AUDIT-2026-10-23.md的Windows OAuth分段请求误拒绝修复记录。GUI release重建及复测仍待做。
+上述TCP修复已实现于configure_callback_socket，两处调用共享平台模式配置。Windows正式分段请求回归先失败后通过，hosting 12项Windows/Linux均通过，详细日志与边界见 `1a2d98f:docs/AUDIT-2026-10-23.md` 的“Windows OAuth 分段请求误拒绝修复”。GUI release重建及复测仍待做。
 
 ### TCP修复后的Windows原生慢包验收
 
@@ -4420,7 +4422,7 @@ Rebased1.1.20 / IC-262.10968.SNAPSHOT，独立squash-identity-audit-20261023，�
 Windows Plico-hash-union PID33188在同一reference fixture输入277e638后显示reference和base两行，two消失，与Rebased相同；截图artifacts/audit-20261023/hash-plico-result.png。首次SendKeys被当前中文IME转换，改用定向WM_CHAR输入后核实文本正确；不把自动化输入错误记为查询缺陷。只关闭本次Plico，保留Rebased及已有Plico实例。此次未测大仓库新增消息扫描延迟，整体审计仍保留性能及超预算场景。
 
 
-2026-10-23 过滤图读取优化：在前节4aec352 VcsLogFiltererImpl.kt固定图/哈希并集规则下，将Plico history::read_topology/read_matches的1000行重复git log --skip读取改为Repository::bounded_topology单次流式读取，topology.rs集中解析与10万节点/50万边限制，普通分页API不变。内部性能优化不改变UI规则；Rebased仍使用持久索引/permanentGraph，Plico仍按需重建。42,083提交本地测试副本，Windows生产核心查询23.6–23.8秒降至3.7–4.0秒（三次固定roots，含Git、不含UI/GPU，非冷缓存）；100001提交明确失败、不显示截断结果。675项核心回归及完整Windows bins通过；详见AUDIT-2026-10-23.md的测量条件、证据与尚未测量的内存限制。
+2026-10-23 过滤图读取优化：在前节4aec352 VcsLogFiltererImpl.kt固定图/哈希并集规则下，将Plico history::read_topology/read_matches的1000行重复git log --skip读取改为Repository::bounded_topology单次流式读取，topology.rs集中解析与10万节点/50万边限制，普通分页API不变。内部性能优化不改变UI规则；Rebased仍使用持久索引/permanentGraph，Plico仍按需重建。42,083提交本地测试副本，Windows生产核心查询23.6–23.8秒降至3.7–4.0秒（三次固定roots，含Git、不含UI/GPU，非冷缓存）；100001提交明确失败、不显示截断结果。675项核心回归及完整Windows bins通过；测量条件、证据与尚未测量的内存限制见 `1a2d98f:docs/AUDIT-2026-10-23.md` 的“过滤图重复遍历性能修复”。
 
 
 2026-10-23 提交模型内部清理：复读4aec352 GitCheckinEnvironment.kt的部分index构造/排除已处理路径/未选index恢复，GitRepositoryCommitter.kt的Last Amend及作者参数。移除仅剩测试引用的commit_selection，两个真实Git回归迁到生产commit_changes::Snapshot→commit_inclusion::Inclusion；保留组范围、冲突、刷新身份、rename端点回归，复制场景用真实collector验证为A。partial Amend成功/失败新增真实Git测试证明原作者/父提交/未选staging/工作区保持；测试与局限详见AUDIT记录。无现用UI行为改变，未新增原生前置/截图声明。此前文档中旧模块路径是历史实现，不再是当前入口。
@@ -15141,7 +15143,7 @@ rev-parse --show-toplevel 和 0 次 .gitmodules 读取，历史 log 及标签查
 目录路径保留观察器，`ui/worktree_sync.rs` 又只在根列表 Arc 改变时 reconcile。
 `.git` 文件的 30 秒 all 兜底与这种绑定生命周期缺口必须一起处理，不能只删周期刷新。
 空闲 Trace2 分类、消费者链和下一批有限范围见
-`PERFORMANCE-DESIGN-AUDIT-20261029.md` 的“空闲后台查询与监视器绑定审计”。
+`1a2d98f:docs/PERFORMANCE-DESIGN-AUDIT-20261029.md` 的“空闲后台查询与监视器绑定审计”。
 保留差异：轻量实现仍须为网络根、监视失败和未知布局保留有界兜底；不用 JetBrains VFS
 替代本地 notify，也不因上游有串行更新队列而引入通用调度框架。功能实现保持待原生验证。
 
@@ -15375,7 +15377,7 @@ readBranchesFromGit/readHead（完整前缀 plugins/git4idea/）。仓库 info �
 引用、tracking、shallow 等，与 GitLogProvider.kt::readFirstBlock 的 collectMetadata 分离。
 本地对应 ui/project_navigation.rs fresh 后再次读取主根 limit=1 Snapshot 并丢弃 commits；
 git.rs::contained_in_head 实际完整遍历 HEAD，成本随历史规模增加。基准与所有权设计约束见
-PERFORMANCE-DESIGN-AUDIT-20261029.md 的“主根元数据与历史查询混用”节。
+`1a2d98f:docs/PERFORMANCE-DESIGN-AUDIT-20261029.md` 的“主根元数据与历史查询混用”节。
 本次仅源码与核心诊断，没有新的原生前置；根过滤后主仓库侧栏、分支不存在等状态待实机核对。
 不照搬上游 refs 文件解析，继续 Git CLI；是否复用本次主根元数据及排除根 fallback 尚未实现。
 

@@ -72,7 +72,7 @@ WSL 中可使用 `devenv shell` 后运行 `cargo xwin build --locked --release -
 python scripts/package-windows.py dist/Plico-windows-x64.zip
 ```
 
-[发布流程](docs/RELEASING.md) · [开发计划](PLAN.md) · [上游参考](docs/REBASED-REFERENCE.md) · [早期开发记录](docs/DEVELOPMENT-HISTORY.md)
+[发布流程](docs/RELEASING.md) · [开发计划](PLAN.md) · [上游参考](docs/REBASED-REFERENCE.md)
 
 ## 许可证与致谢
 

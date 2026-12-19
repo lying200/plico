@@ -91,7 +91,8 @@ cargo run --locked --manifest-path tools/test-runner/Cargo.toml -- navigation
 
 Diff 导航测试包含跨文件 F7 焦点与工具栏实际鼠标点击，均在默认调试配置下执行。
 此前模式按钮重复设置 hover 导致的调试断言已修复，不再忽略这两项测试。
-第二条保留发布配置的导航回归覆盖；不能全局关闭调试断言运行第一条来代替，
+第二条仍使用 Cargo 的 test profile，仅对导航回归关闭调试断言（`profile.test.debug-assertions=false`）。
+不能全局关闭调试断言运行第一条来代替，
 因为其他测试依赖调试布局信息。测试不代替 Windows 原生界面验收。
 CI 的 `desktop-test` 独立任务执行这两条命令，并作为 preview 发布的前置门槛。
 它使用 GPUI 测试平台检查状态、焦点和生命周期，不替代 Windows 原生交互验收。

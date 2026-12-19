@@ -2,6 +2,34 @@
 use super::*;
 use plico::active_operation::{Id, Kind, Phase};
 impl Review {
+    /// A successful remote operation is informational. Progress, diagnostics
+    /// and messages requiring a decision retain their own lifetimes.
+    pub(super) fn show_completion(&mut self, text: String, cx: &mut Context<Self>) {
+        self.status_message = None;
+        // Replacing the owned task cancels its timer, even for repeated text.
+        let expiry = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(3))
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.completion = None;
+                cx.notify();
+            });
+        });
+        self.completion = Some((text, expiry));
+        cx.notify();
+    }
+    pub(super) fn status_busy(&self) -> bool {
+        self.operation.busy() || self.log_query.blocks_selection() || self.log_details_loading()
+    }
+    pub(super) fn status_text(&mut self) -> Option<String> {
+        if self.status_message.is_some() || self.status_busy() || self.error.is_some() {
+            self.completion = None;
+        }
+        self.status_message
+            .clone()
+            .or_else(|| self.completion.as_ref().map(|(text, _)| text.clone()))
+    }
     pub(super) fn commit_chunk(
         &mut self,
         event: crate::source_changes::CommitChunk,
@@ -77,6 +105,7 @@ impl Review {
             return None;
         }
         let operation = self.operation.begin(kind, phase)?;
+        self.completion = None;
         self.sync_document_lock(cx);
         cx.notify();
         Some(operation)

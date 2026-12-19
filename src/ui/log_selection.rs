@@ -25,9 +25,10 @@ impl Review {
             .iter()
             .any(|content| plico::recent_projects::identity(content.id.root.as_ref()) == root)
         {
-            // Do not interrupt navigation/history. Their unsuccessful outcomes
-            // also need to deliver this invalidation to the retained selection.
-            if self.log_query.history_loading()
+            // A foreground history or navigation request owns the whole view.
+            // During a background refresh, replace concurrent details now so
+            // old diff rules cannot repopulate the cache after invalidation.
+            if self.log_query.blocks_selection()
                 || (self.log_query.running() && !self.log_query.busy())
             {
                 self.pending_log_details_refresh = true;
@@ -62,7 +63,9 @@ impl Review {
                 .iter()
                 .any(|content| plico::recent_projects::identity(content.id.root.as_ref()) == root)
         }) {
-            self.loaded_log_selection = None;
+            // Invalidate reuse, not the already displayed snapshot. Its identity
+            // must still match after history is published before we can keep it.
+            self.retained_log_selection = self.loaded_log_selection.take();
         }
     }
     fn selection_content(&self) -> Vec<Content> {
@@ -126,7 +129,9 @@ impl Review {
         }
     }
     pub(super) fn log_details_loading(&self) -> bool {
-        self.log_query.busy() && self.loaded_log_selection.is_none()
+        self.log_query.foreground_loading()
+            && self.loaded_log_selection.is_none()
+            && self.retained_log_selection.is_none()
     }
 
     pub(super) fn log_repository(&self, index: usize) -> Option<Repository> {
@@ -144,7 +149,7 @@ impl Review {
     }
 
     pub(super) fn select_commit(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.log_query.history_loading() {
+        if self.log_query.blocks_selection() {
             return;
         }
         self.activate_log_preview();
@@ -163,7 +168,7 @@ impl Review {
         context: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.log_query.history_loading() {
+        if self.log_query.blocks_selection() {
             return;
         }
         self.activate_log_preview();
@@ -196,26 +201,37 @@ impl Review {
             .cloned()
             .collect::<Vec<_>>();
         let preferred = self.preferred_log_file();
-        self.aggregate_chain = None;
-        self.selection_details.clear();
-        self.selection_branches = None;
-        self.local_preview = None;
+        let retain = !self.local
+            && !ids.is_empty()
+            && self
+                .retained_log_selection
+                .as_ref()
+                .is_some_and(|old| *old == self.selection_content());
+        if !retain {
+            self.retained_log_selection = None;
+            self.aggregate_chain = None;
+            self.selection_details.clear();
+            self.selection_branches = None;
+            self.local_preview = None;
+        }
         if ids.len() == 1 {
             if let Some(index) = rows.iter().position(|id| id == &ids[0]) {
                 self.select_commit_with_file(index, preferred, cx);
             }
             return;
         }
-        self.reset_log_presentation();
+        if !retain {
+            self.reset_log_presentation();
+            self.selected_file = None;
+            self.files = Arc::default();
+            self.rebuild_files(cx);
+            self.message.clear();
+            self.commit_metadata = Default::default();
+            self.containing_branches = None;
+            self.base = None;
+        }
         let (generation, token) = self.log_query.begin(log_query::Kind::Details);
         self.selected = None;
-        self.selected_file = None;
-        self.files = Arc::default();
-        self.rebuild_files(cx);
-        self.message.clear();
-        self.commit_metadata = Default::default();
-        self.containing_branches = None;
-        self.base = None;
         self.pending_preview_file = preferred.clone();
         if ids.is_empty() {
             self.log_query.finish(generation);
@@ -278,6 +294,8 @@ impl Review {
                     this.pending_preview_file = None;
                     match result {
                         Ok((chain, presentations)) => {
+                            let preferred = this.preferred_log_file().or(preferred);
+                            this.retained_log_selection = None;
                             this.files = Arc::new(
                                 chain
                                     .as_ref()
@@ -302,9 +320,7 @@ impl Review {
                             }));
                             this.prune_directory_state();
                             this.rebuild_files(cx);
-                            if let Some(index) = this.preferred_file_index(preferred.as_ref()) {
-                                this.load_file(index, cx);
-                            }
+                            this.restore_log_file(preferred.as_ref(), retain, cx);
                         }
                         Err(error) => this.error = Some(error),
                     }
@@ -320,7 +336,7 @@ impl Review {
         preferred: Option<(PathBuf, Change)>,
         cx: &mut Context<Self>,
     ) {
-        if self.log_query.history_loading() {
+        if self.log_query.blocks_selection() {
             return;
         }
         let Some(commit) = self.log.commits().get(index).cloned() else {
@@ -333,22 +349,37 @@ impl Review {
         self.loaded_log_selection = None;
         self.reword_gate =
             Some(cx.new(|cx| super::reword::Gate::new(repo.clone(), commit.id.clone(), cx)));
-        self.reset_log_presentation();
+        let retain = self.retained_log_selection.as_ref().is_some_and(|old| {
+            old.len() == 1
+                && old[0].id.hash == commit.id
+                && *old[0].id.root == repo.path
+                && old[0].parents == commit.parents
+                && old[0].shallow == commit.shallow_boundary
+        });
+        if !retain {
+            self.retained_log_selection = None;
+            self.reset_log_presentation();
+            self.selected_file = None;
+            self.files = Arc::default();
+            self.rebuild_files(cx);
+            self.message.clear();
+            self.commit_metadata = Default::default();
+            self.base = None;
+            self.containing_branches = Some(cx.new(|cx| {
+                crate::containing_branches::ContainingBranches::new(
+                    repo.clone(),
+                    commit.id.clone(),
+                    cx,
+                )
+            }));
+        } else if let Some(branches) = &self.containing_branches {
+            branches.update(cx, |s, cx| s.refresh(repo.clone(), commit.id.clone(), cx));
+        }
         let (generation, token) = self.log_query.begin(log_query::Kind::Details);
         self.aggregate_chain = None;
         self.selection_details.clear();
         self.selected = Some(index);
         self.pending_preview_file = preferred.clone();
-        self.selected_file = None;
-        self.files = Arc::default();
-        self.rebuild_files(cx);
-        self.message.clear();
-        self.commit_metadata = Default::default();
-        self.containing_branches = None;
-        self.base = None;
-        self.containing_branches = Some(cx.new(|cx| {
-            crate::containing_branches::ContainingBranches::new(repo.clone(), commit.id.clone(), cx)
-        }));
         if let Some(details) = self.details_cache.get(&repo.path, &commit) {
             self.log_query.finish(generation);
             self.apply_commit_details(&details, preferred.as_ref(), cx);
@@ -375,6 +406,7 @@ impl Review {
                                 this.details_cache
                                     .insert(&repository_path, commit, d.clone());
                             }
+                            let preferred = this.preferred_log_file().or(preferred);
                             this.apply_commit_details(&d, preferred.as_ref(), cx);
                         }
                         Err(e) => this.error = Some(e),
@@ -391,6 +423,7 @@ impl Review {
         preferred: Option<&(PathBuf, Change)>,
         cx: &mut Context<Self>,
     ) {
+        let retain = self.retained_log_selection.take().is_some();
         self.loaded_log_selection = Some(self.selection_content());
         let commit = self.selected.and_then(|i| self.log.commits().get(i));
         let presentation = commit_presentation::build(d, commit);
@@ -408,7 +441,20 @@ impl Review {
         self.prune_directory_state();
         self.rebuild_files(cx);
         self.pending_preview_file = None;
-        if let Some(index) = self.preferred_file_index(preferred) {
+        self.restore_log_file(preferred, retain, cx);
+    }
+    fn restore_log_file(
+        &mut self,
+        preferred: Option<&(PathBuf, Change)>,
+        retain: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self.preferred_file_index(preferred);
+        if retain {
+            // Loading an explicit file scrolls to its row. Revalidating the
+            // current selection must leave the user's viewport alone.
+            self.selected_file = index;
+        } else if let Some(index) = index {
             self.load_file(index, cx);
         }
     }

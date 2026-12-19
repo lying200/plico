@@ -15,6 +15,7 @@ struct Key {
 #[derive(Default)]
 pub(super) struct Count {
     key: Option<Key>,
+    recount: bool,
     pub total: Option<usize>,
     pub error: Option<String>,
     job: super::log_query::Query,
@@ -25,9 +26,15 @@ impl Count {
     }
     pub fn invalidate(&mut self) {
         self.job.cancel();
+        self.recount = false;
         self.key = None;
         self.total = None;
         self.error = None;
+    }
+    /// The old total still belongs to the page currently on screen. Recheck
+    /// it even for identical tips (e.g. a shallow boundary may have changed).
+    pub fn revalidate(&mut self) {
+        self.recount = true;
     }
 }
 impl Review {
@@ -66,10 +73,13 @@ impl Review {
             self.history_count.total = Some(self.log.offset() + self.log.commits().len());
             return;
         }
-        if self.history_count.key.as_ref() == Some(&key) {
+        let same = self.history_count.key.as_ref() == Some(&key);
+        if same && !self.history_count.recount {
             return;
         }
+        let previous = self.history_count.total.filter(|_| same);
         self.history_count.invalidate();
+        self.history_count.total = previous;
         self.history_count.key = Some(key.clone());
         let (stamp, token) = self
             .history_count
@@ -89,7 +99,10 @@ impl Review {
                 }
                 match result {
                     Ok(total) => s.history_count.total = Some(total),
-                    Err(error) => s.history_count.error = Some(error),
+                    Err(error) => {
+                        s.history_count.total = None;
+                        s.history_count.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -99,7 +112,7 @@ impl Review {
 
     pub(super) fn history_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.log_query.history_loading();
-        let counting = self.history_count.loading();
+        let counting = self.history_count.loading() && self.history_count.total.is_none();
         let loaded = self.log.commits().len();
         let label = plico::i18n::history_count(loaded, self.log.offset(), self.history_count.total);
         h_flex()
@@ -158,7 +171,7 @@ impl Review {
                         .link()
                         .text_color(cx.theme().link)
                         .small()
-                        .loading(busy)
+                        .loading(self.log_query.blocks_selection())
                         .disabled(busy)
                         .label(t(if self.limit >= git::HISTORY_MAX {
                             "Older window"
@@ -260,6 +273,10 @@ mod tests {
                 Some(3),
                 "detail selection must not cancel count"
             );
+            s.history_count.revalidate();
+            s.update_history_count(cx);
+            assert!(s.history_count.loading());
+            assert_eq!(s.history_count.total, Some(3));
             s.history_count.invalidate();
             s.update_history_count(cx);
             assert!(s.history_count.loading());

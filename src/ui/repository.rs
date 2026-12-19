@@ -200,6 +200,7 @@ impl Review {
         self.show_log_root_names = layout_preferences::load_log_root_names(&self.repo.path);
         self.log_selection = Default::default();
         self.loaded_log_selection = None;
+        self.retained_log_selection = None;
         self.pending_log_details_refresh = false;
         self.aggregate_chain = None;
         self.selection_details.clear();
@@ -294,8 +295,7 @@ impl Review {
             });
             return;
         }
-        // During a refresh the displayed file list is temporarily empty. A
-        // second refresh must not replace the in-flight selection with None.
+        // Avoid restarting an in-flight query on repeated manual refreshes.
         if self.log_query.busy() || self.log_query.history_loading() {
             return;
         }
@@ -330,7 +330,11 @@ impl Review {
             for view in &self.branch_compare_tabs {
                 view.update(cx, |view, cx| view.refresh(false, cx));
             }
-            self.history_count.invalidate();
+            if preserve {
+                self.history_count.revalidate();
+            } else {
+                self.history_count.invalidate();
+            }
             self.details_cache.clear();
             if let Some(view) = &self.local_view {
                 view.update(cx, |s, cx| s.refresh(cx));
@@ -350,7 +354,7 @@ impl Review {
         for view in &self.branch_compare_tabs {
             view.update(cx, |view, cx| view.repository_changed(&root, &batch, cx));
         }
-        self.history_count.invalidate();
+        self.history_count.revalidate();
         // Retention across reference changes requires a complete interpretation
         // epoch. Keep the existing conservative policy for this root for now.
         self.details_cache.invalidate_repository(&root);
@@ -375,7 +379,14 @@ impl Review {
         self.pending_preview_file = preferred.clone();
         let initial_history = self.snapshot.is_none();
         self.reset_log_presentation();
-        let (generation, token) = self.log_query.begin(log_query::Kind::History);
+        self.completion = None;
+        let (generation, token) = self.log_query.begin_history(
+            preserve
+                && !self.local
+                && !self.log.commits().is_empty()
+                && !more
+                && requested_offset.is_none(),
+        );
         let repo = self.repo.clone();
         let branches = self.branch_filter.clone();
         let text_filter = self.text_filter.clone();
@@ -575,7 +586,6 @@ impl Review {
                             {
                                 this.log_selection.select(&ids, 0, false, false);
                             }
-                            this.pending_preview_file = preferred;
                             this.reconcile_log_details(cx);
                         }
                         Ok((_, Some(f))) => {

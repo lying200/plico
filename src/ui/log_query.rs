@@ -1,4 +1,4 @@
-//! Owns the main Log's mutually replacing history, details and navigation jobs.
+//! Owns the main Log's history, details and navigation jobs.
 //! Presentation and Git queries stay with their callers; request lifetime does not.
 use gpui_kit::Task;
 use plico::git::Cancel;
@@ -13,11 +13,25 @@ pub(super) enum Kind {
     Navigation,
 }
 
-pub(super) struct Query {
+struct Job {
     stamp: Stamp,
-    active: Option<Kind>,
+    kind: Kind,
     token: Cancel,
     task: Task<()>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.token.cancel();
+    }
+}
+
+pub(super) struct Query {
+    stamp: Stamp,
+    active: Option<Job>,
+    // The displayed rows remain addressable while a replacement page is read.
+    // Only details of those rows may run concurrently with the refresh.
+    refresh: Option<Job>,
 }
 
 impl Default for Query {
@@ -25,47 +39,67 @@ impl Default for Query {
         Self {
             stamp: Stamp(0),
             active: None,
-            token: Cancel::default(),
-            task: Task::ready(()),
+            refresh: None,
         }
     }
 }
-impl Drop for Query {
-    fn drop(&mut self) {
-        self.token.cancel();
-    }
-}
 impl Query {
-    pub fn begin(&mut self, kind: Kind) -> (Stamp, Cancel) {
-        self.cancel();
-        self.token = Cancel::default();
-        self.active = Some(kind);
-        (self.stamp, self.token.clone())
+    pub fn begin_history(&mut self, preserve_rows: bool) -> (Stamp, Cancel) {
+        // A watcher can replace an in-flight filter or page request. Its
+        // previous page still belongs to the old query until publication.
+        let preserve_rows = preserve_rows && !self.blocks_selection();
+        let request = self.begin(Kind::History);
+        if preserve_rows {
+            self.refresh = self.active.take();
+        }
+        request
     }
-    pub fn cancel(&mut self) {
-        self.token.cancel();
-        self.task = Task::ready(());
+    pub fn begin(&mut self, kind: Kind) -> (Stamp, Cancel) {
+        if kind != Kind::Details {
+            self.refresh = None;
+        }
+        self.replace_active();
+        let token = Cancel::default();
+        self.active = Some(Job {
+            stamp: self.stamp,
+            kind,
+            token: token.clone(),
+            task: Task::ready(()),
+        });
+        (self.stamp, token)
+    }
+    fn replace_active(&mut self) {
+        self.active = None;
         self.stamp = Stamp(
             self.stamp
                 .0
                 .checked_add(1)
                 .expect("Log request identity exhausted"),
         );
-        self.active = None;
+    }
+    pub fn cancel(&mut self) {
+        self.refresh = None;
+        self.replace_active();
     }
     pub fn track(&mut self, stamp: Stamp, task: Task<()>) {
-        if self.is_current(stamp) && self.active.is_some() {
-            self.task = task;
+        if let Some(job) = self
+            .active
+            .iter_mut()
+            .chain(self.refresh.iter_mut())
+            .find(|job| job.stamp == stamp)
+        {
+            job.task = task;
         }
     }
-    /// Must succeed before applying a result, including errors. A stale result
-    /// cannot dismiss the current request's loading feedback.
+    /// A late completion must never dismiss another job's feedback.
     pub fn finish(&mut self, stamp: Stamp) -> bool {
-        if !self.is_current(stamp) || self.active.is_none() {
-            return false;
+        for slot in [&mut self.active, &mut self.refresh] {
+            if slot.as_ref().is_some_and(|job| job.stamp == stamp) {
+                *slot = None;
+                return true;
+            }
         }
-        self.active = None;
-        true
+        false
     }
     /// Remains current after completion, for menus tied to the displayed result.
     pub fn stamp(&self) -> Stamp {
@@ -74,22 +108,61 @@ impl Query {
     pub fn is_current(&self, stamp: Stamp) -> bool {
         self.stamp == stamp
     }
-    pub fn history_loading(&self) -> bool {
-        self.active == Some(Kind::History)
+    pub fn blocks_selection(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|job| job.kind == Kind::History)
     }
-    /// Includes navigation, whose results also depend on repository membership.
+    pub fn history_loading(&self) -> bool {
+        self.refresh.is_some() || self.blocks_selection()
+    }
+    pub fn foreground_loading(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|job| job.kind != Kind::Navigation)
+    }
     pub fn running(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || self.refresh.is_some()
     }
     /// Navigation retains the existing comparison and has its own progress text.
     pub fn busy(&self) -> bool {
-        matches!(self.active, Some(Kind::History | Kind::Details))
+        self.refresh.is_some() || self.foreground_loading()
     }
 }
 
 #[cfg(all(test, feature = "desktop-tests"))]
 mod tests {
     use super::*;
+    #[test]
+    fn browsing_changes_details_without_losing_the_refresh() {
+        let mut query = Query::default();
+        let (history, reading) = query.begin_history(true);
+        assert!(!query.blocks_selection());
+        let (first, superseded) = query.begin(Kind::Details);
+        let (latest, current) = query.begin(Kind::Details);
+        assert!(superseded.cancelled());
+        assert!(!reading.cancelled());
+        assert!(!query.finish(first));
+        assert!(query.finish(history));
+        assert!(!current.cancelled());
+        assert!(query.foreground_loading());
+        assert!(query.finish(latest));
+        assert!(!query.running());
+        let (history, reading) = query.begin_history(true);
+        let (details, _) = query.begin(Kind::Details);
+        assert!(query.finish(details));
+        assert!(query.history_loading());
+        assert!(!query.foreground_loading());
+        query.begin_history(false);
+        assert!(reading.cancelled());
+        assert!(!query.finish(history));
+        assert!(query.blocks_selection());
+        query.begin_history(true);
+        assert!(
+            query.blocks_selection(),
+            "do not reopen rows from a pending filter"
+        );
+    }
     #[test]
     fn replacement_cancels_old_work_and_rejects_late_completion() {
         let mut query = Query::default();
@@ -258,6 +331,31 @@ mod tests {
                 Arc::ptr_eq(&previous_files, &s.files),
                 "unchanged details must not be reloaded after accepting history"
             );
+            assert!(!s.log_details_loading());
+            s.invalidate_loaded_details(&fixture.0);
+            s.refresh_reference_changes(cx);
+            assert!(s.log_query.history_loading());
+            assert!(!s.log_details_loading());
+            assert!(Arc::ptr_eq(&s.files, &previous_files));
+            s.select_log_row(0, false, false, false, cx);
+            assert_eq!(s.selected, Some(0));
+            assert!(
+                s.message.is_empty(),
+                "never label old details as a new commit"
+            );
+            assert!(s.log_query.history_loading());
+        });
+        cx.run_until_parked();
+        review.update(cx, |s, cx| {
+            assert_eq!(s.selected, Some(0));
+            assert!(s.message.contains("new tip"));
+            assert!(s.files.is_empty());
+            s.select_log_row(1, false, false, false, cx);
+        });
+        cx.run_until_parked();
+        review.update(cx, |s, cx| {
+            assert_eq!(s.selected, Some(1));
+            assert!(s.message.contains("base"));
             assert!(!s.log_details_loading());
             s.text_filter = Some(plico::git::LogFilter {
                 text: "absent-audit-selection".into(),

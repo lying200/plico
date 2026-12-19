@@ -23,7 +23,7 @@ impl Review {
         cx.notify();
     }
     pub(super) fn move_commit(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.local || self.log_query.history_loading() || self.log.commits().is_empty() {
+        if self.local || self.log_query.blocks_selection() || self.log.commits().is_empty() {
             return;
         }
         self.activate_log_preview();
@@ -36,7 +36,7 @@ impl Review {
         }
     }
     pub(super) fn extend_commit(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.local || self.log_query.history_loading() {
+        if self.local || self.log_query.blocks_selection() {
             return;
         }
         self.activate_log_preview();

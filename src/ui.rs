@@ -135,6 +135,7 @@ pub struct Review {
     operation_task: Task<()>,
     conflict_task: Task<()>,
     status_message: Option<String>,
+    completion: Option<(String, Task<()>)>,
     merged_branch: Option<plico::branch_merge::Prepared>,
     pending_branch_merge: Option<plico::branch_merge::Prepared>,
     conflict_session: Option<Entity<conflicts::ConflictList>>,
@@ -190,6 +191,7 @@ pub struct Review {
     selected: Option<usize>,
     log_selection: plico::log_selection::IdentitySelection<plico::project_log::CommitId>,
     loaded_log_selection: Option<Vec<log_selection::Content>>,
+    retained_log_selection: Option<Vec<log_selection::Content>>,
     pending_log_details_refresh: bool,
     aggregate_chain: Option<diff_target::Chain>,
     selection_details: Vec<(
@@ -399,6 +401,7 @@ impl Review {
             selected: None,
             log_selection: Default::default(),
             loaded_log_selection: None,
+            retained_log_selection: None,
             pending_log_details_refresh: false,
             aggregate_chain: None,
             selection_details: Vec::new(),
@@ -459,6 +462,7 @@ impl Review {
             operation_task: Task::ready(()),
             conflict_task: Task::ready(()),
             status_message: None,
+            completion: None,
             merged_branch: None,
             pending_branch_merge: None,
             conflict_session: None,
@@ -1005,8 +1009,8 @@ impl Render for Review {
                     .on_click(cx.listener(|s, _, w, cx| s.show_error_details(w, cx))))
                 .child(Button::new("dismiss-operation-error").ghost().xsmall().label(t("Dismiss"))
                     .on_click(cx.listener(|s, _, _, cx| { s.error = None; s.update_diagnostic = None; s.sequence_diagnostic = None; cx.notify(); })))))
-            .when(self.operation.busy() || self.log_query.busy() || self.log_query.history_loading(), |v| v.child(div().size(px(16.)).flex_shrink_0().child(gpui_kit::component::spinner::Spinner::new().small().color(rgb(crate::ui_theme::palette(cx).muted).into()))))
-            .when_some(self.status_message.clone(), |v, text| v.child(div().max_w_full().min_w_0().truncate().child(text)))
+            .when(self.status_busy(), |v| v.child(div().size(px(16.)).flex_shrink_0().child(gpui_kit::component::spinner::Spinner::new().small().color(rgb(crate::ui_theme::palette(cx).muted).into()))))
+            .when_some(self.status_text(), |v, text| v.child(div().max_w_full().min_w_0().truncate().child(text)))
             .when_some(self.merged_branch.as_ref(), |v, merged| v.child(
                 Button::new("delete-merged-branch").link().xsmall()
                     .label(format!("{} ‘{}’", t("Delete branch"), merged.reference.strip_prefix("refs/heads/").unwrap_or(&merged.reference)))

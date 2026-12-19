@@ -405,6 +405,11 @@ impl Review {
                             );
                             s.update_diagnostic_warning =
                                 result.as_ref().is_ok_and(|report| report.complete());
+                            if matches!(message, "Already up to date" | "Project updated")
+                                && s.update_diagnostic.is_none()
+                            {
+                                s.show_completion(t(message).into(), cx);
+                            }
                         });
                     });
                     break;
@@ -603,7 +608,11 @@ impl Review {
                                 format!("{} · {}", t(message), t("Settings could not be saved"))
                             } else { t(message).into() });
                             s.user_menu.update(cx, |menu, cx| menu.refresh(cx));
-                            s.refresh_impl(false, true, None, cx); cx.notify();
+                            s.refresh_impl(false, true, None, cx);
+                            if preferences_error.is_none() && matches!(message, "Push completed" | "Already up to date") {
+                                s.show_completion(t(message).into(), cx);
+                            }
+                            cx.notify();
                         });
                     }); break;
                 }
@@ -877,7 +886,11 @@ impl Review {
                             };
                             s.status_message = Some(t(message).into());
                             s.user_menu.update(cx, |menu, cx| menu.refresh(cx));
-                            s.refresh_impl(false, true, None, cx); cx.notify();
+                            s.refresh_impl(false, true, None, cx);
+                            if message == "Pull completed" {
+                                s.show_completion(t(message).into(), cx);
+                            }
+                            cx.notify();
                         });
                     });
                     break;
@@ -1160,7 +1173,11 @@ impl Review {
                                 }
                             };
                             s.update_diagnostic_warning = false;
-                            s.status_message = Some(if cancelled {
+                            let success = !cancelled
+                                && result.as_ref().is_ok_and(|batch| {
+                                    !batch.remotes.is_empty() && batch.successful()
+                                });
+                            let message = if cancelled {
                                 t("Fetch cancelled").into()
                             } else {
                                 match result {
@@ -1199,11 +1216,16 @@ impl Review {
                                     })
                                     .into(),
                                 }
-                            });
+                            };
                             // Fetch may have changed refs even on failure/cancellation.
                             s.user_menu.update(cx, |menu, cx| menu.refresh(cx));
                             if cancelled || !unchanged || !s.log_query.is_current(refresh_stamp) {
                                 s.refresh_impl(false, true, None, cx);
+                            }
+                            if success {
+                                s.show_completion(message, cx);
+                            } else {
+                                s.status_message = Some(message);
                             }
                             cx.notify();
                         });
@@ -1225,6 +1247,50 @@ mod update_tests {
     extern crate gpui_kit as gpui;
     use super::*;
     use gpui::component::Root;
+    #[gpui::test]
+    fn completion_expires_without_clearing_replacements_or_failures(cx: &mut gpui::TestAppContext) {
+        use std::time::Duration;
+        cx.update(gpui::component::init);
+        let mut review = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Review::new(PathBuf::new(), 100, None, window, cx));
+            review = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let review = review.unwrap();
+        review.update(cx, |s, cx| s.show_completion("ok".into(), cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(2));
+        review.update(cx, |s, cx| {
+            assert_eq!(s.status_text().as_deref(), Some("ok"));
+            s.show_completion("ok".into(), cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(2));
+        review.update(cx, |s, _| {
+            assert_eq!(s.status_text().as_deref(), Some("ok"))
+        });
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        review.update(cx, |s, cx| {
+            assert_eq!(s.status_text(), None);
+            s.show_completion("ok".into(), cx);
+            s.log_query.begin(log_query::Kind::Details);
+            assert_eq!(s.status_text(), None);
+            s.log_query.cancel();
+            assert_eq!(s.status_text(), None);
+            s.show_completion("ok".into(), cx);
+            s.status_message = Some("failed".into());
+            s.update_diagnostic = Some("diagnostic".into());
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+        review.update(cx, |s, _| {
+            assert_eq!(s.status_text().as_deref(), Some("failed"));
+            assert_eq!(s.update_diagnostic.as_deref(), Some("diagnostic"));
+        });
+    }
     #[gpui::test]
     fn project_update_diagnostic_survives_its_completion_refresh(cx: &mut gpui::TestAppContext) {
         cx.update(gpui::component::init);

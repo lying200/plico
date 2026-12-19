@@ -157,7 +157,8 @@ impl Review {
             None => {
                 self.pending_project_reload = Some(preserve || more || requested_offset.is_some());
                 self.history_count.invalidate();
-                self.log_query.begin(log_query::Kind::History);
+                self.log_query
+                    .begin_history(preserve && !self.log.commits().is_empty());
                 cx.notify();
                 return;
             }
@@ -217,7 +218,10 @@ impl Review {
         let preferred = self.preferred_log_file();
         self.reset_log_presentation();
         let show_long_edges = self.show_long_edges;
-        let (stamp, token) = self.log_query.begin(log_query::Kind::History);
+        self.completion = None;
+        let (stamp, token) = self.log_query.begin_history(
+            preserve && !self.log.commits().is_empty() && !more && requested_offset.is_none(),
+        );
         self.log_query.track(
             stamp,
             cx.spawn(async move |this, cx| {
@@ -355,7 +359,9 @@ impl Review {
                             }
                             s.limit = limit;
                             s.install_project_window(page, Some(model), cx);
-                            s.pending_preview_file = preferred;
+                            if !preserve {
+                                s.pending_preview_file = preferred;
+                            }
                             s.reconcile_log_details(cx);
                         }
                         Err(error) => s.error = Some(error),

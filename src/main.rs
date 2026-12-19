@@ -1,4 +1,5 @@
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+// Let the test harness and its Git children inherit the runner's console on Windows.
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 mod assets;
 mod auth_dialog;
 mod changes_refresh;

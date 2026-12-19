@@ -119,6 +119,9 @@ impl Review {
             return false;
         }
         self.bottom_preview = bottom;
+        if !bottom {
+            self.cancel_review_preview_restore();
+        }
         // The single-panel hidden layout must not overwrite the remembered two-panel sizes.
         self.preview_split = cx.new(|_| ResizableState::default());
         if !self.log_query.busy() {

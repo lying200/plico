@@ -446,6 +446,7 @@ impl Review {
                                                 {
                                                     let targets = s.file_row_targets(&menu_row);
                                                     if let FileRow::File(index, _) = menu_row {
+                                                        s.cancel_review_preview_restore();
                                                         s.load_file(index, cx);
                                                     }
                                                     targets

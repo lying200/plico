@@ -16083,3 +16083,67 @@ cargo check --locked --offline --bin plico 第一轮通过，最终原生测试�
 以及现有搜索的草稿和迟到结果回归。原生加载、取消和失效文件未单独截图。
 fmt 和 git diff --check 通过。并行开发按定向范围验证，全量 desktop、navigation
 和 CI 尚待集成阶段统一运行。未验证实际 Windows 系统级按键、其他 DPI 或内存指标。
+
+## 底部提交 Diff 的审阅位置（2026-12-19，补验）
+
+同一参考临时仓库 plico-review-nav-3349，main、e006e52 / 6f90322、干净工作区和本地 bare origin。
+Windows Rebased 1.1.20 (IC-262.10968.SNAPSHOT)，隔离配置及 PlicoTest6bc2f9ee300643c9914a58fdcb3817f9，
+PID 14628。artifacts/bottom-review-navigation/01-log.png 为初始 Log。选 6f90322，调用
+Vcs.Log.ShowDiffPreview（运行时接受），02-preview.png 显示底部双栏、原提交及 a.txt。
+点击下一差异后 03-second-change.png 高亮第 50 行。点击底部编辑器和 pencil 后 04-source.png
+打开源码，隔离桌面中的 caret 实际落在第 21 行。项目级 Back 接受后 05-back.png 回到 Log
+原提交、原文件与第 50 行高亮，底部 Diff 原位。此时以 Log Diff 为上下文的 Forward 被拒，
+切换 Project 上下文后同一 Forward 接受，07-forward-project-context.png 回 a.txt:21。
+再次切换差异及 pencil，08-first-change.png 到第 21 行、09-source-first.png 到源码第 50 行，
+10-back-first.png 回原 Log 第 21 行。原生隔离环境中 pencil 首次跳转的具体 caret 与显示差异
+错位，事实记录如上，不推断真实系统键盘的映射。已确认 Back 返回底部原位置、Forward 项目
+上下文可恢复源码。未实按系统键盘、未验证筛选改变及关闭底部预览后的行为。
+
+对照 ce76b45f93425c39f2a211f1174e6679c9ece0aa，已读 platform/vcs-log/impl/src/com/intellij/vcs/log/
+ui/frame/MainFrame.java、FrameDiffPreview.kt、VcsLogEditorDiffPreview.kt，actions/ShowDiffPreviewAction.java、
+ChangeDiffPreviewLocationActions.kt、resources/intellij.platform.vcs.log.impl.xml，FrameDiffPreview
+用 SHOW_DIFF_PREVIEW 和 DIFF_PREVIEW_VERTICAL_SPLIT 管理同框 viewer 的创建、方向与释放。
+MainFrame 订阅提交详情及文件选择，安装 Log 自身 History（VcsLogUiUtil.java::installNavigationHistory）。
+同版 platform/diff-impl/src/com/intellij/diff/actions/impl/OpenInEditorAction.kt 从 Diff navigatables
+请求源码导航并在成功后回调。项目 History 的 Back/Forward 动作和异步 snapshot、队列截断、
+无移动及取消用例沿前节已读的 IdeDocumentHistoryImpl、IdeDocumentHistoryTest、
+IdeDocumentHistoryFunctionalTest。VcsLogUiUtil 定义独立的 Log 查询历史，解释实际 Forward 上下文差异。
+Plico 复用统一审阅历史，不再让从底部 Diff 跳转遗漏 departure。位置信息保留 CommitId、
+文件身份、Diff 侧和行，并区分独立 Tab 与底部 Log。仅在当前 Log 已显示的原提交内恢复
+文件选择及预览，不改变筛选。预览按现有配置显示，关闭时不重新开启。
+
+补读 ui/editor/VcsLogEditor.kt 与 DefaultVcsLogFile.kt：Log 本身为只读 VcsLogFile 的
+FileEditor，createMainComponent 创建并持有 Log UI，disposeEditor 释放该 UI。项目级
+Back 因此可以回同一个 Log editor 及现存内嵌 viewer。Plico 为低内存仍释放非活动 preview，
+在恢复时复用现有详情请求与预览构造，在目标 identity、Log query stamp 相符时应用行位置。
+显式文件/提交选择、选项关闭、离开编辑器会取消未完成的恢复。原 commit 未在当前 Log
+可见页内时使用现有独立历史 Diff 恢复同一个 target，保持当前筛选。
+
+实施后 Windows 原生 DirectX 隐藏窗口 PlicoTest26b91139248d4d00a40d4f29041e8e7d、PID 14792，
+隔离配置 diff-location=bottom，同一临时仓库 / 2858×1526 / 150%。
+artifacts/bottom-review-navigation/visual-bottom/ 下 first、second 为原提交第 21/50 行，source 为
+实际窗口派发 F4 后的 a.txt:50，back 为 Ctrl+Alt+Left 回到 Log 原提交、原文件、底部第 50 行，
+forward 为 Ctrl+Alt+Right 再到源码第 50 行。unrelated-source 打开 b.txt:1，切 Log 后再次
+F4 并 Back，preview-with-history、source-with-history、back-with-history 验证已有不相关
+源码历史时仍回原底部 Diff。同名 txt 记录完整 revision、行、选中索引、editor/preview 状态及
+可用的方向。四张第 50 行 Diff 图的 x=1000 采样高亮均 y=1283–1312，前后位置一致。
+布局（项目区宽度、紧凑预览行高）延续现有 Plico 差异，未做像素级全界面验收。
+原生运行退出码 0，只关闭测试窗口。Windows 系统级键盘、取消、关闭预览、过滤屏蔽及多选
+未做原生专测。
+
+隔离 desktop 定向最终 5/5 通过，198 项过滤，见 artifacts/test-runs/9bdc-18f2ae7f053b38e4-0。
+原已有历史回归扩展为底部第 51 行的键盘 F4/Back/Forward、已有不相关位置、源文件显示中
+触发 Log 刷新、切换原提交选择、底部关闭后 Back 仅返回 Log 且保持关闭。另覆盖现有预览
+选择归属和 Log 查询取消。Windows native 测试构建、cargo fmt --package plico -- --check、
+git diff --check 均通过。全量、CI 未执行，集成时保留主线的异步文件有效性校验。
+
+主线组合复验见 `artifacts/four-integration/wincombo4/` 和 `wslcombo4/`（同级）。
+Windows 原生隔离桌面分别打开本地及 WSL 临时仓库，同一组 3 次提交、5 个文件。
+从独立 Diff 跳到 Alpha.txt 第 2 行，项目排除 generated 后正文命中从 3 减为 2，
+双 Shift 仅列 src/Beta.txt。重开搜索恢复第 4 行（08-restored.png、09-files.png），
+菜单与快捷键往返独立 Diff 后，当前行追溯选中 b2510f7（13-back-diff.png、17-log.png）。
+从底部 F4 跳到源码，再后退返回同一提交和 Beta.txt 第 4 行（21-bottom-back.png），
+前进回源码，关闭预览后后退只返回 Log（21a-bottom-forward.png、21g-back-closed.png）。
+本地切换项目后查询清空、排除未沿用、导航禁用（23-fresh.png 至 25-disabled.png）。
+两组 acceptance.log 记录窗口消息和进程采样，均正常退出。异步路径检查复用源码跳转的
+取消令牌和请求序号，定向回归覆盖失效文件、迟到请求与草稿往返（`artifacts/test-runs/88b0-18f2af3bdb7e03d4-0`）。

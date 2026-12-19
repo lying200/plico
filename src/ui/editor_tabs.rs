@@ -836,6 +836,7 @@ impl Review {
         cx.notify();
     }
     pub(super) fn leave_diff_tab(&mut self, cx: &mut Context<Self>) {
+        self.cancel_review_preview_restore();
         self.source_token.cancel();
         self.source_generation += 1;
         self.cancel_project_preview(cx);

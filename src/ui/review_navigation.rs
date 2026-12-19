@@ -16,6 +16,7 @@ pub(super) enum Place {
         chain: diff_target::Chain,
         original: bool,
         line: usize,
+        preview: bool,
     },
 }
 
@@ -39,15 +40,17 @@ impl Place {
                     target,
                     original,
                     line,
+                    preview,
                     ..
                 },
                 Self::Diff {
                     target: t,
                     original: o,
                     line: l,
+                    preview: p,
                     ..
                 },
-            ) => target.identity() == t.identity() && original == o && line == l,
+            ) => target.identity() == t.identity() && original == o && line == l && preview == p,
             _ => false,
         }
     }
@@ -296,6 +299,77 @@ mod tests {
         review.read_with(cx, |s, cx| {
             assert!(s.review_place(cx).unwrap().same(&assert_file("a.txt", 10)));
         });
+
+        // The Log's embedded Diff must be a departure even though it has no
+        // editor tab of its own. Leave an unrelated source in history.
+        cx.update(|w, cx| {
+            review.update(cx, |s, cx| {
+                s.review_history = History::default();
+                push(&mut s.review_history.back, assert_file("a.txt", 10));
+                s.leave_diff_tab(cx);
+                s.bottom_preview = true;
+                s.select_commit(0, cx);
+                let _ = s.render(w, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            review.update(cx, |s, cx| {
+                let _ = s.render(w, cx);
+                let preview = s.local_preview.as_ref().unwrap();
+                preview.update(cx, |tab, cx| {
+                    tab.restore_navigation_position(false, 50, cx);
+                    tab.focus_viewer(w, cx);
+                });
+            });
+            let _ = w.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f4");
+        cx.run_until_parked();
+        review.read_with(cx, |s, cx| {
+            assert!(s.review_place(cx).unwrap().same(&assert_file("a.txt", 50)));
+            assert_eq!(s.review_history.back.len(), 2);
+        });
+        review.update(cx, |s, cx| s.refresh(false, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-left");
+        cx.run_until_parked();
+        review.read_with(cx, |s, cx| {
+            assert!(s.editor_tabs.active().is_none());
+            assert!(matches!(s.review_place(cx), Some(Place::Diff { target: actual, preview: true, original: false, line: 50, .. }) if actual.identity() == target.identity()));
+            assert_eq!(s.review_history.back.len(), 1);
+        });
+        cx.simulate_keystrokes("ctrl-alt-right");
+        cx.run_until_parked();
+        review.read_with(cx, |s, cx| {
+            assert!(s.review_place(cx).unwrap().same(&assert_file("a.txt", 50)));
+        });
+
+        // The original commit is still present but a different one was selected.
+        review.update(cx, |s, cx| s.select_commit(1, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-left");
+        cx.run_until_parked();
+        review.read_with(cx, |s, cx| {
+            assert!(s.editor_tabs.active().is_none());
+            assert!(matches!(s.review_place(cx), Some(Place::Diff { target: actual, preview: true, original: false, line: 50, .. }) if actual.identity() == target.identity()));
+        });
+        cx.simulate_keystrokes("ctrl-alt-right");
+        cx.run_until_parked();
+        review.update(cx, |s, cx| assert!(s.set_bottom_preview(false, cx)));
+        cx.simulate_keystrokes("ctrl-alt-left");
+        cx.run_until_parked();
+        review.read_with(cx, |s, cx| {
+            assert!(s.editor_tabs.active().is_none());
+            assert!(!s.bottom_preview);
+            assert!(s.local_preview.is_none());
+            assert_eq!(
+                s.log_preview_target(cx).unwrap().0.identity(),
+                target.identity()
+            );
+        });
+
         let other = root.with_extension("other");
         std::fs::create_dir(&other).unwrap();
         cx.update(|w, cx| {
@@ -312,6 +386,7 @@ mod tests {
 pub(super) struct History {
     back: VecDeque<Place>,
     forward: VecDeque<Place>,
+    pending_preview: Option<(Place, log_query::Stamp)>,
 }
 
 fn push(stack: &mut VecDeque<Place>, place: Place) {
@@ -349,10 +424,38 @@ impl Review {
                 });
             }
         }
-        let tab = self
-            .active_diff_index()
-            .and_then(|i| self.tabs.get(i))?
-            .read(cx);
+        if let Some(tab) = self.active_diff_index().and_then(|i| self.tabs.get(i)) {
+            return Self::diff_review_place(tab.read(cx), false, cx);
+        }
+        if !self.bottom_preview
+            || self.editor_tabs.active().is_some()
+            || self.local
+            || self.stash_open
+            || self.uses_local_changes_preview()
+        {
+            return None;
+        }
+        if let Some((place @ Place::Diff { target, .. }, stamp)) =
+            &self.review_history.pending_preview
+            && self.log_query.is_current(*stamp)
+            && (self.log_details_loading()
+                || self
+                    .log_preview_target(cx)
+                    .is_some_and(|(selected, _)| selected.identity() == target.identity()))
+        {
+            return Some(place.clone());
+        }
+        let preview = self.local_preview.as_ref()?.read(cx);
+        let (target, _) = self.log_preview_target(cx)?;
+        // An old viewer can still be mounted while another commit is loading.
+        // Only the currently selected single-commit preview is a departure.
+        if preview.target.identity() != target.identity() || target.identity().revision.is_none() {
+            return None;
+        }
+        Self::diff_review_place(preview, true, cx)
+    }
+
+    fn diff_review_place(tab: &DiffTab, preview: bool, cx: &App) -> Option<Place> {
         if tab.stash_origin.is_some() || tab.target.identity().area != Area::Commit {
             return None;
         }
@@ -362,7 +465,114 @@ impl Review {
             chain: tab.fork_chain(&tab.target)?,
             original,
             line,
+            preview,
         })
+    }
+
+    pub(super) fn cancel_review_preview_restore(&mut self) {
+        self.review_history.pending_preview = None;
+    }
+
+    /// Restore only a commit that is already present in the current Log query.
+    /// The existing details loader and preview construction retain ownership
+    /// of their asynchronous requests and visibility.
+    fn return_to_log_preview(
+        &mut self,
+        target: &diff_target::Target,
+        chain: &diff_target::Chain,
+        original: bool,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let identity = target.identity();
+        let ids = self.commit_ids();
+        let Some(index) = ids.iter().position(|id| {
+            id.root.as_ref() == &identity.repository && Some(&id.hash) == identity.revision.as_ref()
+        }) else {
+            return false;
+        };
+        if self.log_query.blocks_selection() {
+            return false;
+        }
+        let preferred = (identity.repository.clone(), target.change().clone());
+        let same_commit = !self.local && self.selected == Some(index);
+        let file = same_commit
+            .then(|| {
+                self.files.iter().enumerate().find_map(|(i, change)| {
+                    (self.file_root(i).as_ref() == Some(&preferred.0)
+                        && plico::preview_selection::matches(change, &preferred.1))
+                    .then_some(i)
+                })
+            })
+            .flatten();
+
+        self.leave_diff_tab(cx);
+        self.activate_log_preview();
+        self.local = false;
+        self.stash_open = false;
+        if let Some(file) = file {
+            if self.selected_file != Some(file) {
+                self.load_file(file, cx);
+            }
+        } else {
+            self.log_selection.select(&ids, index, false, false);
+            self.select_commit_with_file(index, Some(preferred), cx);
+            self.history_scroll
+                .scroll_to_item(index, ScrollStrategy::Top);
+        }
+        self.history_focus.focus(window, cx);
+        if self.bottom_preview {
+            self.review_history.pending_preview = Some((
+                Place::Diff {
+                    target: target.clone(),
+                    chain: chain.clone(),
+                    original,
+                    line,
+                    preview: true,
+                },
+                self.log_query.stamp(),
+            ));
+        }
+        true
+    }
+
+    pub(super) fn restore_pending_review_preview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((place, stamp)) = self.review_history.pending_preview.as_ref() else {
+            return;
+        };
+        if !self.bottom_preview || !self.log_query.is_current(*stamp) {
+            self.cancel_review_preview_restore();
+            return;
+        }
+        let Place::Diff {
+            target,
+            original,
+            line,
+            ..
+        } = place
+        else {
+            return;
+        };
+        let preview = self
+            .local_preview
+            .as_ref()
+            .filter(|preview| preview.read(cx).target.identity() == target.identity());
+        if let Some(preview) = preview {
+            preview.update(cx, |tab, cx| {
+                tab.restore_navigation_position(*original, *line, cx);
+            });
+            if self.history_focus.is_focused(window) {
+                preview.update(cx, |tab, cx| tab.focus_viewer(window, cx));
+            }
+            self.cancel_review_preview_restore();
+        } else if !self.log_details_loading() {
+            self.cancel_review_preview_restore();
+        }
     }
 
     // All file searches, source jumps and explicit project-file opens enter here.
@@ -557,7 +767,14 @@ impl Review {
                 chain,
                 original,
                 line,
+                preview,
             } => {
+                if preview
+                    && self.return_to_log_preview(&target, &chain, original, line, window, cx)
+                {
+                    cx.notify();
+                    return;
+                }
                 let index = self
                     .tabs
                     .iter()

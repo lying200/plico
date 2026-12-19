@@ -7,6 +7,7 @@ impl Review {
         self.local_visible && self.local_preview_requested
     }
     pub(super) fn activate_log_preview(&mut self) {
+        self.cancel_review_preview_restore();
         if self.local_preview_requested {
             self.local_preview_requested = false;
             self.local_preview = None;

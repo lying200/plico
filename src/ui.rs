@@ -623,6 +623,9 @@ impl Render for Review {
             && self.active_diff_index().is_none()
             && self.active_file_index().is_none()
             && self.active_branch_compare_index().is_none();
+        if !show_local_preview || self.stash_open || self.uses_local_changes_preview() {
+            self.cancel_review_preview_restore();
+        }
         if !show_local_preview {
             if let Some(preview) = self.local_preview.take() {
                 preview.update(cx, |p, cx| p.deactivate(cx));
@@ -686,6 +689,7 @@ impl Render for Review {
             } else {
                 self.local_preview = None;
             }
+            self.restore_pending_review_preview(_window, cx);
         } else if let Some(view) = &self.local_view {
             let view = view.read(cx);
             // Keep the viewer while a listing refresh is in flight. Ordinary

@@ -3,6 +3,34 @@ use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
 use plico::worktree_search::{self as scanner, Hit, Results};
 mod file_list;
 
+const HIT_HEIGHT: f32 = 24.;
+
+// Only the last navigation in this repository session. Never retain snippets or editor state.
+pub(super) struct Memory {
+    query: SharedString,
+    exclude: SharedString,
+    enabled: bool,
+    position: Position,
+}
+
+#[derive(Clone)]
+struct Position {
+    path: PathBuf,
+    line: usize,
+    index: usize,
+    offset_in_view: f32,
+}
+
+impl Position {
+    fn locate(&self, hits: &[Hit]) -> usize {
+        hits.iter()
+            .enumerate()
+            .filter(|(_, hit)| hit.path == self.path)
+            .min_by_key(|(_, hit)| hit.line.abs_diff(self.line))
+            .map_or_else(|| self.index.min(hits.len().saturating_sub(1)), |(i, _)| i)
+    }
+}
+
 pub(super) struct Panel {
     files_only: bool,
     active: Option<PathBuf>,
@@ -18,6 +46,8 @@ pub(super) struct Panel {
     results: Results,
     selected: usize,
     scroll: UniformListScrollHandle,
+    restore: Option<Position>,
+    offset_in_view: Option<f32>,
 }
 
 impl Drop for Panel {
@@ -33,10 +63,12 @@ impl Panel {
     }
     fn update_query(&mut self, cx: &mut Context<Self>) {
         self.stop();
+        self.restore = None;
+        self.offset_in_view = None;
         self.results = Results::default();
         self.error = None;
         self.selected = 0;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.scroll = UniformListScrollHandle::new();
         let text = self.query.read(cx).value();
         self.loading = !text.is_empty();
         cx.notify();
@@ -81,7 +113,15 @@ impl Panel {
         }
         self.loading = false;
         match result {
-            Ok(results) => self.results = results,
+            Ok(results) => {
+                if let Some(position) = self.restore.take()
+                    && !results.hits.is_empty()
+                {
+                    self.selected = position.locate(&results.hits);
+                    self.offset_in_view = Some(position.offset_in_view);
+                }
+                self.results = results;
+            }
             Err(e) => self.error = Some(e),
         }
         cx.notify();
@@ -96,6 +136,7 @@ impl Panel {
         if count == 0 {
             return;
         }
+        self.offset_in_view = None;
         self.selected = (self.selected + if down { 1 } else { count - 1 }) % count;
         self.scroll
             .scroll_to_item(self.selected, ScrollStrategy::Nearest);
@@ -119,6 +160,22 @@ impl Panel {
             s.search_panel = None;
             if s.repo.path != self.root {
                 return;
+            }
+            if !self.files_only
+                && let Some(line) = line
+            {
+                let offset = self.scroll.0.borrow().base_handle.offset().y.as_f32();
+                s.search_memory = Some(Memory {
+                    query: self.query.read(cx).value(),
+                    exclude: self.exclude.read(cx).value(),
+                    enabled: self.exclude_enabled,
+                    position: Position {
+                        path: path.clone(),
+                        line,
+                        index,
+                        offset_in_view: index as f32 * HIT_HEIGHT + offset,
+                    },
+                });
             }
             s.source_token.cancel();
             s.source_generation += 1;
@@ -303,7 +360,7 @@ impl Panel {
                         h_flex()
                             .id(("search-hit", i))
                             .w_full()
-                            .h(px(24.))
+                            .h(px(HIT_HEIGHT))
                             .line_height(px(20.))
                             .rounded(px(4.))
                             .px(px(9.))
@@ -357,6 +414,14 @@ impl Render for Panel {
         let height = (w.viewport_size().height.as_f32() - 58.).clamp(330., 865.);
         let body = height - 126. - 43.;
         let list_height = (body * 0.33).round();
+        if let Some(offset) = self.offset_in_view.take() {
+            let y = offset.clamp(0., list_height - HIT_HEIGHT) - self.selected as f32 * HIT_HEIGHT;
+            self.scroll
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(point(px(0.), px(y.min(0.))));
+        }
         let current = self.results.hits.get(self.selected);
         let status = self.status(cx);
         let background = rgb(crate::ui_theme::color(cx, 0x26282c, 0xf7f8fa));
@@ -522,10 +587,17 @@ impl Review {
         }
         self.dismiss_repository_menu(cx);
         let owner = cx.entity().downgrade();
+        let memory = self.search_memory.as_ref().filter(|_| !files_only);
         let panel = cx.new(|cx| {
-            let query = cx.new(|cx| InputState::new(w, cx));
-            let exclude =
-                cx.new(|cx| InputState::new(w, cx).placeholder(t("e.g. generated, *.map")));
+            let query = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(memory.map(|m| m.query.clone()).unwrap_or_default())
+            });
+            let exclude = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder(t("e.g. generated, *.map"))
+                    .default_value(memory.map(|m| m.exclude.clone()).unwrap_or_default())
+            });
             for field in [&query, &exclude] {
                 cx.subscribe(field, |s: &mut Panel, field, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -551,7 +623,7 @@ impl Review {
                 root: self.repo.path.clone(),
                 query,
                 exclude,
-                exclude_enabled: false,
+                exclude_enabled: memory.is_some_and(|m| m.enabled),
                 token: Cancel::default(),
                 task: Task::ready(()),
                 loading: false,
@@ -559,8 +631,17 @@ impl Review {
                 results: Results::default(),
                 selected: 0,
                 scroll: UniformListScrollHandle::new(),
+                restore: None,
+                offset_in_view: None,
             }
         });
+        if let Some(memory) = memory {
+            panel.update(cx, |s, cx| {
+                s.query.update(cx, |q, cx| q.select_all(w, cx));
+                s.update_query(cx);
+                s.restore = Some(memory.position.clone());
+            });
+        }
         let focus = panel.read(cx).query.read(cx).focus_handle(cx);
         self.search_panel = Some(panel.downgrade());
         w.open_dialog(cx, move |dialog, w, _| {
@@ -757,6 +838,7 @@ mod tests {
     fn local_find_empty_query_and_repository_change(cx: &mut gpui::TestAppContext) {
         let root = std::env::temp_dir().join(format!("plico-search-switch-{}", std::process::id()));
         fs::create_dir_all(root.join("other")).unwrap();
+        fs::write(root.join("demo.txt"), "needle").unwrap();
         cx.update(gpui::component::init);
         cx.update(crate::ui::init);
         let mut review = None;
@@ -798,6 +880,16 @@ mod tests {
         panel.read_with(cx, |s, _| {
             assert!(pending.cancelled() && !s.loading && s.results.hits.is_empty())
         });
+        cx.simulate_input("needle");
+        settle(cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        review.read_with(cx, |s, _| assert!(s.search_memory.is_some()));
+        cx.simulate_keystrokes("ctrl-shift-f");
+        cx.run_until_parked();
+        let panel = review.read_with(cx, |s, _| {
+            s.search_panel.as_ref().unwrap().upgrade().unwrap()
+        });
         cx.simulate_input("pending");
         let pending = panel.read_with(cx, |s, _| s.token.clone());
         cx.update(|w, cx| {
@@ -806,13 +898,17 @@ mod tests {
         });
         assert!(pending.cancelled());
         cx.run_until_parked();
+        review.read_with(cx, |s, _| {
+            assert_eq!(s.repo.path, root.join("other"));
+            assert!(s.search_memory.is_none());
+        });
         fs::remove_dir_all(root).unwrap();
     }
 
     #[gpui::test]
     fn shortcut_replaces_requests_and_reuses_dirty_editor(cx: &mut gpui::TestAppContext) {
         let root = std::env::temp_dir().join(format!("plico-search-view-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(&root).unwrap();
         fs::write(root.join("demo.txt"), "one\nneedle\nthree\nneedle\n").unwrap();
         cx.update(gpui::component::init);
         cx.update(crate::ui::init);
@@ -863,7 +959,15 @@ mod tests {
             assert_eq!(hit.line, 3);
             assert_eq!(hit.context, ["one", "needle", "three", "", ""]);
         });
-        cx.simulate_keystrokes("enter");
+        let exclude = panel.read_with(cx, |p, _| p.exclude.clone());
+        cx.update(|w, cx| {
+            exclude.update(cx, |field, cx| {
+                field.set_value("生成 目录, *.map", w, cx);
+                cx.emit(InputEvent::Change);
+            })
+        });
+        settle(cx);
+        cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         cx.update(|w, cx| {
             assert!(!w.has_active_dialog(cx));
@@ -878,9 +982,30 @@ mod tests {
         });
         editor.read_with(cx, |s, _| assert_eq!(s.cursor_position().line, 3));
         cx.simulate_input("draft ");
+        tap(cx);
+        tap(cx);
+        settle(cx);
+        review.read_with(cx, |s, cx| {
+            let panel = s.search_panel.as_ref().unwrap().upgrade().unwrap();
+            assert!(panel.read(cx).files_only);
+            assert!(panel.read(cx).query.read(cx).value().is_empty());
+            assert!(panel.read(cx).exclude.read(cx).value().is_empty());
+        });
+        cx.simulate_keystrokes("escape");
+        settle(cx);
         cx.simulate_keystrokes("ctrl-shift-f");
-        cx.run_until_parked();
-        cx.simulate_input("needle");
+        settle(cx);
+        let reopened = review.read_with(cx, |s, _| {
+            s.search_panel.as_ref().unwrap().upgrade().unwrap()
+        });
+        reopened.read_with(cx, |p, cx| {
+            assert_eq!(p.query.read(cx).value(), "needle");
+            assert_eq!(p.exclude.read(cx).value(), "生成 目录, *.map");
+            assert!(p.exclude_enabled);
+            assert_eq!(p.results.hits[p.selected].line, 3);
+        });
+        cx.simulate_input("need");
+        reopened.read_with(cx, |p, cx| assert_eq!(p.query.read(cx).value(), "need"));
         cx.run_until_parked();
         cx.executor().advance_clock(Duration::from_millis(120));
         cx.run_until_parked();
@@ -913,5 +1038,36 @@ mod tests {
         assert!(pending.cancelled());
         cx.update(|w, cx| assert!(!w.has_active_dialog(cx)));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_uses_current_hits_not_previous_indices() {
+        let position = Position {
+            path: "target".into(),
+            line: 12,
+            index: 4,
+            offset_in_view: 2.,
+        };
+        let hit = |name: &str, line| Hit {
+            path: name.into(),
+            line,
+            text: String::new(),
+            matched: 0..0,
+            occurrences: 1,
+            context: vec![],
+            context_start: 0,
+        };
+        let mut hits = vec![
+            hit("other", 12),
+            hit("target", 2),
+            hit("target", 13),
+            hit("target", 12),
+        ];
+        assert_eq!(position.locate(&hits), 3);
+        hits.pop();
+        assert_eq!(position.locate(&hits), 2);
+        hits.truncate(1);
+        assert_eq!(position.locate(&hits), 0);
+        assert_eq!(position.locate(&[]), 0);
     }
 }

@@ -190,6 +190,7 @@ impl Review {
         window.set_window_title(&project_window_title(&path));
         self.details_cache.clear();
         self.close_worktree_search(window, cx);
+        self.search_memory = None;
         self.shift_taps = Default::default();
         self.repo = Repository::new(path);
         self.project_roots =

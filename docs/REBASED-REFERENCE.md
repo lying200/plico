@@ -20,6 +20,26 @@ Windows 原生验证见 `artifacts/window-title/windows/`。同条件启动后�
 Log 加载完成后不变。欢迎页仅显示“Plico”。对应截图为 `first.png`、`menu.png`、
 `new-dialog.png`、`new.png`、`current-dialog.png`、`current.png`、`first-again.png` 和 `welcome.png`。
 
+## 全文搜索返回上次命中
+
+实施前在独立 Windows 桌面 PlicoTestd761cc46bcc641698ae48ac379c693a6 的 Rebased
+1.1.20（262.10968.SNAPSHOT，PID 47536）实操。临时 plico-memory-a1b1，main 一次提交、
+本地 bare、已跟踪与未跟踪同名文件。artifacts/search/memory/rb-*.png 的 entry → empty
+经 Swing 触发 FindInPath。FindMe42 共 53 项，勾选右上 File mask 输入 !*.map 后 52 项。
+selected 中第 31 项 Item25.txt:3 位于底部，Enter 打开（opened）。重开（reopened）
+保留掩码并全选查询，输入 item 25 直接替换（typed），但选择与滚动回到首行。
+对照 detachhead/rebased ce76b45f93425c39f2a211f1174e6679c9ece0aa（不同于安装构建），
+platform/lang-impl 的 FindInProjectManager 克隆项目 FindModel，FindPopupPanel.saveSettings
+回写并在打开时 selectAll，FindPopupResultsAutoloadHandler 重置并选首行，见
+FindPopupSearchStateTest 的重新搜索用例。Plico ui/worktree_search 按需求额外记住打开
+命中的相对路径、行号及视口内位置。只在当前 Review 仓库会话保留最后一次导航，
+重开重新扫描，原行消失找同文件最近行，再回退到原序号；输入变更放弃还原。
+
+Plico Windows 隔离桌面原生 GPUI 同仓同查询见 `artifacts/search/visual-mem2/`。
+按默认剪枝少 3 个文件，排除 *.map 后第 31 项为 Item28.txt:3。方向键定位、Enter
+打开、重开（selected、opened、reopened），标题至列表裁图一致，双 Shift 输入为空
+（files），再查仍恢复（again）。输入替换和草稿复用另由 GPUI 测试覆盖；未测滚轮。
+
 ## 双 Shift 定位文件（2026-12-19）
 
 实施前核对 Windows Rebased 1.1.20 (262.10968.SNAPSHOT)，独立配置和桌面

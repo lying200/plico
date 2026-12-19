@@ -133,6 +133,7 @@ struct NavigationNotice {
 pub struct Review {
     shift_taps: quick_file::Taps,
     search_panel: Option<WeakEntity<worktree_search::Panel>>,
+    search_memory: Option<worktree_search::Memory>,
     reword_gate: Option<Entity<reword::Gate>>,
     updates: auto_refresh::AutoRefresh,
     startup_report: Option<Arc<crate::startup_report::Probe>>,
@@ -456,6 +457,7 @@ impl Review {
             settings_open: false,
             shift_taps: Default::default(),
             search_panel: None,
+            search_memory: None,
             settings_session: 0,
             settings_draft: None,
             message: String::new(),

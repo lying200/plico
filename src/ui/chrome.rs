@@ -2,41 +2,61 @@
 //! Private implementation; shared lifecycle state remains owned by Review.
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MainMenuSection {
+    Navigate,
+    Git,
+}
+
 impl Review {
-    pub(super) fn main_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let owner = cx.entity().downgrade();
-        let disabled = self.operation.busy() || self.settings_open;
-        titlebar_menu_button("main-menu")
-            .ghost()
-            .icon(jb_icon("windowsMenu@20x20_dark.svg"))
-            .icon_size(px(16.))
-            .tooltip(t("Main menu"))
-            .accessibility_label(t("Main menu"))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, window, cx| {
+    pub(super) fn main_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.main_menu_expanded {
+            return titlebar_button("main-menu")
+                .focus_handle(self.main_menu_focus.clone())
+                .ghost()
+                .icon(jb_icon("windowsMenu@20x20_dark.svg"))
+                .icon_size(px(16.))
+                .tooltip(t("Main menu"))
+                .accessibility_label(t("Main menu"))
+                .on_click(cx.listener(|s, _, window, cx| {
                     s.main_menu_unshallow = s.unshallow_repository(window, cx);
-                }),
-            )
-            .on_key_down(cx.listener(|s, _, window, cx| {
-                s.main_menu_unshallow = s.unshallow_repository(window, cx);
+                    s.main_menu_expanded = true;
+                    s.main_menu_origin = window.focused(cx);
+                    cx.notify();
+                }))
+                .into_any_element();
+        }
+
+        let owner = cx.entity().downgrade();
+        let navigate_owner = owner.clone();
+        let navigate_lifecycle = owner.clone();
+        let git_lifecycle = owner.clone();
+        let disabled = self.operation.busy() || self.settings_open;
+        let navigation = titlebar_menu_button("navigate-menu")
+            .focus_handle(self.main_menu_focus.clone())
+            .ghost()
+            .label(t("Navigate"))
+            .on_hover(cx.listener(|s, hovered, w, cx| {
+                if *hovered {
+                    s.switch_main_menu(MainMenuSection::Navigate, w, cx);
+                }
             }))
-            .dropdown_menu(move |menu, window, cx| {
-                let owner = owner.clone();
-                let unshallow = owner
-                    .upgrade()
-                    .and_then(|owner| owner.read(cx).main_menu_unshallow.clone());
-                let can_back = owner
+            .dropdown_menu(move |menu, _, cx| {
+                let can_back = navigate_owner
                     .upgrade()
                     .is_some_and(|v| v.read(cx).can_review_navigate(false));
-                let can_forward = owner
+                let can_forward = navigate_owner
                     .upgrade()
                     .is_some_and(|v| v.read(cx).can_review_navigate(true));
-                let review_owner = owner.clone();
-                menu.submenu(t("Navigate"), window, cx, move |menu, _, _| {
-                    let back = review_owner.clone();
-                    let forward = review_owner.clone();
-                    menu.item(
+                let back = navigate_owner.clone();
+                let forward = navigate_owner.clone();
+                let files = navigate_owner.clone();
+                let text = navigate_owner.clone();
+                menu.min_w(px(313.))
+                    .icon_size(px(16.))
+                    .shortcut_size(px(13.))
+                    .disabled_opacity(0.45)
+                    .item(
                         PopupMenuItem::new(t("Back"))
                             .icon(jb_icon("left_dark.svg"))
                             .disabled(!can_back)
@@ -54,59 +74,173 @@ impl Review {
                                 let _ = forward.update(cx, |s, cx| s.review_navigate(true, w, cx));
                             }),
                     )
-                })
-                .submenu("Git", window, cx, move |mut menu, _, _| {
-                    for (label, action) in [
-                        ("Push", 0),
-                        ("Update Project", 3),
-                        ("Pull", 1),
-                        ("Fetch", 2),
-                        ("Unshallow repository", 10),
-                        ("Git Remotes", 4),
-                        ("Reflog", 6),
-                        ("Worktrees", 9),
-                        ("New Tag…", 7),
-                        ("Clone Repository…", 5),
-                        ("Create Git Repository…", 8),
-                    ] {
-                        if action == 10 && unshallow.is_none() {
-                            continue;
-                        }
-                        let owner = owner.clone();
-                        let unshallow = unshallow.clone();
-                        menu = menu.item(PopupMenuItem::new(t(label)).disabled(disabled).on_click(
-                            move |_, window, cx| {
-                                let _ = owner.update(cx, |s, cx| {
-                                    // Recheck after menu creation: background state can change.
-                                    if s.operation.busy() || s.settings_open {
-                                        return;
-                                    }
-                                    match action {
-                                        0 => s.open_push(window, cx),
-                                        1 => s.open_pull(window, cx),
-                                        3 => s.open_project_update(window, cx),
-                                        4 => s.open_remotes(window, cx),
-                                        5 => s.open_clone(window, cx),
-                                        6 => s.open_reflog(window, cx),
-                                        7 => s.open_tag(window, cx),
-                                        8 => s.open_init(window, cx),
-                                        9 => s.open_worktrees(window, cx),
-                                        10 => {
-                                            if let Some(repo) = unshallow.clone() {
-                                                s.start_unshallow(repo, window, cx);
-                                            }
-                                        }
-                                        _ => s.start_fetch(window, cx),
-                                    }
-                                });
-                            },
-                        ));
-                    }
-                    menu
-                })
+                    .separator()
+                    .item(
+                        PopupMenuItem::element(|_, cx| {
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .child(t("Search Everywhere"))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Shift Shift"),
+                                )
+                        })
+                        .icon(jb_icon("search_dark.svg"))
+                        .disabled(disabled)
+                        .on_click(move |_, w, cx| {
+                            let _ = files.update(cx, |s, cx| s.open_search(true, w, cx));
+                        }),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(t("Find in Files"))
+                            .disabled(disabled)
+                            .action(Box::new(FindInFiles))
+                            .on_click(move |_, w, cx| {
+                                let _ = text.update(cx, |s, cx| s.find_in_files(w, cx));
+                            }),
+                    )
             })
-            .map(titlebar_menu)
+            .open(self.main_menu_popup == Some(MainMenuSection::Navigate))
+            .clear_on_close(true)
+            .on_open_change(move |open, _, cx| {
+                let _ = navigate_lifecycle.update(cx, |s, cx| {
+                    s.main_menu_changed(MainMenuSection::Navigate, *open, cx)
+                });
+            });
+        let git = titlebar_menu_button("git-main-menu")
+            .ghost()
+            .label("Git")
+            .on_hover(cx.listener(|s, hovered, w, cx| {
+                if *hovered {
+                    s.switch_main_menu(MainMenuSection::Git, w, cx);
+                }
+            }))
+            .dropdown_menu(move |mut menu, _, cx| {
+                let unshallow = owner
+                    .upgrade()
+                    .and_then(|owner| owner.read(cx).main_menu_unshallow.clone());
+                for (label, action) in [
+                    ("Push", 0),
+                    ("Update Project", 3),
+                    ("Pull", 1),
+                    ("Fetch", 2),
+                    ("Unshallow repository", 10),
+                    ("Git Remotes", 4),
+                    ("Reflog", 6),
+                    ("Worktrees", 9),
+                    ("New Tag…", 7),
+                    ("Clone Repository…", 5),
+                    ("Create Git Repository…", 8),
+                ] {
+                    if action == 10 && unshallow.is_none() {
+                        continue;
+                    }
+                    let owner = owner.clone();
+                    let unshallow = unshallow.clone();
+                    menu = menu.item(PopupMenuItem::new(t(label)).disabled(disabled).on_click(
+                        move |_, window, cx| {
+                            let _ = owner.update(cx, |s, cx| {
+                                // Recheck after menu creation: background state can change.
+                                if s.operation.busy() || s.settings_open {
+                                    return;
+                                }
+                                match action {
+                                    0 => s.open_push(window, cx),
+                                    1 => s.open_pull(window, cx),
+                                    3 => s.open_project_update(window, cx),
+                                    4 => s.open_remotes(window, cx),
+                                    5 => s.open_clone(window, cx),
+                                    6 => s.open_reflog(window, cx),
+                                    7 => s.open_tag(window, cx),
+                                    8 => s.open_init(window, cx),
+                                    9 => s.open_worktrees(window, cx),
+                                    10 => {
+                                        if let Some(repo) = unshallow.clone() {
+                                            s.start_unshallow(repo, window, cx);
+                                        }
+                                    }
+                                    _ => s.start_fetch(window, cx),
+                                }
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
+            .open(self.main_menu_popup == Some(MainMenuSection::Git))
+            .clear_on_close(true)
+            .on_open_change(move |open, _, cx| {
+                let _ = git_lifecycle.update(cx, |s, cx| {
+                    s.main_menu_changed(MainMenuSection::Git, *open, cx)
+                });
+            });
+        h_flex()
+            .id("main-menu-groups")
+            .on_action(
+                cx.listener(|s, _: &gpui_kit::base::actions::SelectLeft, w, cx| {
+                    s.cycle_main_menu(w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|s, _: &gpui_kit::base::actions::SelectRight, w, cx| {
+                    s.cycle_main_menu(w, cx)
+                }),
+            )
+            .gap_1()
+            .child(titlebar_menu(navigation))
+            .child(titlebar_menu(git))
+            .into_any_element()
     }
+
+    fn main_menu_changed(&mut self, section: MainMenuSection, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.main_menu_popup = Some(section);
+            cx.notify();
+        } else if self.main_menu_popup == Some(section) {
+            self.close_main_menu(cx);
+        }
+    }
+
+    fn switch_main_menu(
+        &mut self,
+        section: MainMenuSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.main_menu_popup.is_some_and(|active| active != section) {
+            self.main_menu_popup = Some(section);
+            if let Some(origin) = self.main_menu_origin.as_ref() {
+                origin.focus(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn cycle_main_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(section) = self.main_menu_popup {
+            self.switch_main_menu(
+                match section {
+                    MainMenuSection::Navigate => MainMenuSection::Git,
+                    MainMenuSection::Git => MainMenuSection::Navigate,
+                },
+                window,
+                cx,
+            );
+            cx.stop_propagation();
+        }
+    }
+
+    pub(super) fn close_main_menu(&mut self, cx: &mut Context<Self>) {
+        self.main_menu_expanded = false;
+        self.main_menu_popup = None;
+        self.main_menu_origin = None;
+        cx.notify();
+    }
+
     pub(super) fn project_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.entity().downgrade();
         let name = self
@@ -238,7 +372,7 @@ impl Review {
             .map(titlebar_menu)
     }
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
+        let toolbar = h_flex()
             .h_full()
             .items_center()
             .flex_shrink_0()
@@ -257,7 +391,13 @@ impl Review {
                     .justify_center()
                     .child(gpui_kit::img("branding/plico.svg").size(px(20.))),
             )
-            .child(self.main_menu(cx))
+            .child(self.main_menu(cx));
+        if self.main_menu_expanded {
+            return toolbar
+                .child(div().flex_1())
+                .child(self.settings_title_button(cx));
+        }
+        toolbar
             .child(self.project_menu(cx))
             .child(
                 titlebar_button("update-project")
@@ -391,17 +531,17 @@ impl Review {
                 )
             })
             .child(div().flex_1())
-            .child(
-                titlebar_button("settings")
-                    .ghost()
-                    .icon(jb_icon("settings_dark.svg").size(px(14.)))
-                    .icon_size(px(14.))
-                    .tooltip(format!("{} (Ctrl+Alt+S)", t("Settings")))
-                    .accessibility_label(t("Settings"))
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.open_settings(w, cx);
-                    })),
-            )
+            .child(self.settings_title_button(cx))
+    }
+
+    fn settings_title_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        titlebar_button("settings")
+            .ghost()
+            .icon(jb_icon("settings_dark.svg").size(px(14.)))
+            .icon_size(px(14.))
+            .tooltip(format!("{} (Ctrl+Alt+S)", t("Settings")))
+            .accessibility_label(t("Settings"))
+            .on_click(cx.listener(|s, _, w, cx| s.open_settings(w, cx)))
     }
     pub(super) fn left_tool_windows(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(view) = &self.project_view {

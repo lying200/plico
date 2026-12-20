@@ -229,7 +229,13 @@ mod tests {
             assert!(s.review_place(cx).unwrap().same(&assert_file("b.txt", 40)));
             assert_eq!(s.review_history.back.len(), 2);
         });
-        cx.simulate_keystrokes("ctrl-alt-left");
+        let side = |cx: &mut gpui::VisualTestContext, direction| {
+            let button = MouseButton::Navigate(direction);
+            let point = gpui::point(px(300.), px(300.));
+            cx.simulate_mouse_down(point, button, Default::default());
+            cx.simulate_mouse_up(point, button, Default::default());
+        };
+        side(cx, NavigationDirection::Back);
         cx.run_until_parked();
         review.read_with(cx, |s, cx| {
             assert!(s.review_place(cx).unwrap().same(&assert_file("a.txt", 50)))
@@ -245,7 +251,7 @@ mod tests {
         review.read_with(cx, |s, cx| {
             assert!(s.review_place(cx).unwrap().same(&assert_file("a.txt", 50)))
         });
-        cx.simulate_keystrokes("ctrl-alt-right");
+        side(cx, NavigationDirection::Forward);
         cx.run_until_parked();
         review.read_with(cx, |s, cx| {
             assert!(s.review_place(cx).unwrap().same(&assert_file("b.txt", 40)));
@@ -269,7 +275,7 @@ mod tests {
         });
         cx.run_until_parked();
         std::fs::remove_file(root.join("b.txt")).unwrap();
-        cx.simulate_keystrokes("ctrl-alt-left");
+        side(cx, NavigationDirection::Back);
         cx.run_until_parked();
         review.read_with(cx, |s, cx| {
             assert!(s.review_place(cx).unwrap().same(&assert_file("a.txt", 50)));
@@ -635,6 +641,27 @@ impl Review {
             }
     }
 
+    pub(super) fn can_review_navigate_in(
+        &self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.can_review_navigate(forward)
+            && !window.has_active_dialog(cx)
+            && !window.has_active_sheet(cx)
+            && !self
+                .filter_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            && !self
+                .branch_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+    }
+
     pub(super) fn review_navigate(
         &mut self,
         forward: bool,
@@ -651,20 +678,7 @@ impl Review {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_review_navigate(forward)
-            || window.has_active_dialog(cx)
-            || window.has_active_sheet(cx)
-            || self
-                .filter_search
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
-            || self
-                .branch_search
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
-        {
+        if !self.can_review_navigate_in(forward, window, cx) {
             return;
         }
         if checked.is_none() {

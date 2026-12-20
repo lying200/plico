@@ -328,6 +328,8 @@ pub struct PopupMenu {
     max_height: Option<Pixels>,
     min_height: Option<Pixels>,
     icon_size: Option<Pixels>,
+    disabled_opacity: Option<f32>,
+    shortcut_size: Option<Pixels>,
     bounds: Bounds<Pixels>,
     size: Size,
     check_side: Side,
@@ -381,6 +383,8 @@ impl PopupMenu {
             max_height: None,
             min_height: None,
             icon_size: None,
+            disabled_opacity: None,
+            shortcut_size: None,
             check_side: Side::Left,
             bounds: Bounds::default(),
             scrollable: true,
@@ -525,6 +529,18 @@ impl PopupMenu {
     /// Override item icon size without changing ordinary action menus.
     pub fn icon_size(mut self, size: impl Into<Pixels>) -> Self {
         self.icon_size = Some(size.into());
+        self
+    }
+
+    /// Dim disabled items by this factor in addition to the theme's muted color.
+    pub fn disabled_opacity(mut self, opacity: f32) -> Self {
+        self.disabled_opacity = Some(opacity);
+        self
+    }
+
+    /// Override the displayed shortcut font size for this menu.
+    pub fn shortcut_size(mut self, size: impl Into<Pixels>) -> Self {
+        self.shortcut_size = Some(size.into());
         self
     }
 
@@ -1336,6 +1352,7 @@ impl PopupMenu {
         .or_else(|| Kbd::global_binding_for_action(action.as_ref(), window))
         .map(|this| {
             this.p_0()
+                .when_some(self.shortcut_size, |this, size| this.text_size(size))
                 .flex_nowrap()
                 .border_0()
                 .bg(gpui::transparent_white())
@@ -1418,7 +1435,16 @@ impl PopupMenu {
             _ => (px(26.), options.radius),
         };
 
+        let disabled = matches!(
+            item,
+            PopupMenuItem::Item { disabled: true, .. }
+                | PopupMenuItem::ElementItem { disabled: true, .. }
+                | PopupMenuItem::Submenu { disabled: true, .. }
+        );
         let this = MenuItemElement::new(ix)
+            .when_some(self.disabled_opacity.filter(|_| disabled), |this, opacity| {
+                this.opacity(opacity)
+            })
             .relative()
             .text_base()
             .py_0()

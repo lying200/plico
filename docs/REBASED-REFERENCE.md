@@ -16164,3 +16164,67 @@ Windows 原生隔离桌面分别打开本地及 WSL 临时仓库，同一组 3 �
 本地切换项目后查询清空、排除未沿用、导航禁用（23-fresh.png 至 25-disabled.png）。
 两组 acceptance.log 记录窗口消息和进程采样，均正常退出。异步路径检查复用源码跳转的
 取消令牌和请求序号，定向回归覆盖失效文件、迟到请求与草稿往返（`artifacts/test-runs/88b0-18f2af3bdb7e03d4-0`）。
+
+## 审阅导航入口与细节复核（4f20986）
+
+Windows Rebased 1.1.20 / IC-262.10968.SNAPSHOT，独立桌面、隔离配置、同一
+plico-review-nav-3349 临时仓库（两次提交、a.txt / b.txt，150% DPI、深色英文界面）。
+artifacts/navigation-fidelity/ref-menu-entry.png、ref-hamburger-menu.png 分别记录主菜单
+常驻和折叠后的展开状态，Navigate 是水平主菜单的一项。ref-menu-disabled.png、
+ref-menu-back.png、ref-menu-forward.png 记录首组两个箭头项目的禁用与启用。
+首次启动每行 24、常规折叠菜单重启后每行 26，宽 313 逻辑像素，图标与标签左对齐，快捷键右对齐，Back 与 Forward 之间
+无分隔线。菜单实际调用从 b.txt 返回 a.txt，再前进至 b.txt。独立进程实际发送
+MouseEntered 到 Git 主菜单后切换到 Git 菜单，见 ref-before-enter.png、ref-after-enter.png。
+二次启动从项目树双击 a.txt、b.txt 后，将 Button4 / Button5 按压、释放、点击事件
+送入独立进程 AWT 事件队列，ref-side-before-tabs.png、ref-side-back-tabs.png、
+ref-side-forward-tabs.png 显示 b→a→b；前台鼠标未操作。第一次直接调用组件 dispatchEvent
+未触发，全局事件队列方式得到上述结果。工具栏斜箭头仍为 Update Project / Push。
+同文件与独立 Diff、底部预览往返见前面的同一仓库证据。
+
+源码复核 Rebased ce76b45f93425c39f2a211f1174e6679c9ece0aa 中 IntelliJ 平台
+platform/platform-impl/resources/idea/PlatformActions.xml 的 GoToMenu 首组为 Back、Forward、分隔线、SearchEverywhere。
+默认键表 platform/platform-resources/src/keymaps/$default.xml 定义 Ctrl+Alt+Left/Right 及 button4/5。
+platform/platform-impl/src/com/intellij/ide/actions/BackAction.kt / ForwardAction.java 优先上下文 History.KEY，否则项目 IdeDocumentHistory；
+普通模态窗口禁用项目历史。platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/IdeDocumentHistoryImpl.kt 的 back/forward、putLastOrMerge、
+isSame 对先前位置入栈、上限、无效文件、可合并相邻位置、前进期间的重复位置进行处理。
+platform/platform-tests/testSrc/com/intellij/openapi/fileEditor/IdeDocumentHistoryFunctionalTest.kt 的 testForwardToANearPlace、
+testAsyncSamePlaceNavigationDoesNotCreateBackPlace 验证明确短距离跳转仍可前进、
+原地导航不创建 Back；此前的独立 Diff 与预览原位置要求仍保留。Plico 继续使用明确
+位置与精确目标，不改变后台检查、过滤、未保存草稿、底部关闭的规则。
+
+本次将 src/ui/chrome.rs 中 Navigate 入口改为水平主菜单展开方式，子菜单首组的尺寸、
+图标和快捷键对齐实测。只在实际支持的导航动作后列出已有的两种搜索入口。
+src/ui.rs 使用 GPUI Windows 已提供的 MouseButton::Navigate 分派同一 Back/Forward
+逻辑；src/ui/review_navigation.rs 继续统一可用性与恢复逻辑。
+未验证 Rebased 物理鼠标开关、自定义键表、浅色中文系统、用户任意插件历史。
+
+实施后 Windows 原生 DirectX 三组均为 2100×1500 / 150% DPI、同一临时仓库及各自
+隔离配置，验证窗口始终不取得 OS 焦点。初次测试的 GPUI resize 会激活隔离桌面自己的
+测试窗，已退回隐藏 HWND 的 SWP_NOACTIVATE 调整尺寸，最终三组均成功渲染并正常退出。
+证据在 artifacts/navigation-fidelity/ 下：
+- visual-navigation-fidelity-final/（PlicoTeste461a5fa9b834910b4e142f45cbb57ff）
+  expanded、menu-disabled、menu-back-enabled、menu-forward-enabled 为首组不同启用态，
+  hover-git、hover-navigate、keyboard-git、keyboard-navigate 为鼠标悬停和左右方向键
+  切换主菜单，menu-dismissed 为 Esc 关闭。菜单标称宽 313、常规行高 26，图标 16、提示
+  文字 13 逻辑像素，共用 GPUI 圆角与边距，禁用整行进一步降低亮度。
+  diff、source-a、source-b、side-back、side-forward、back-a、back-diff、forward-a、
+  forward-b 分别记录独立 Diff 第 21 行、F4、跨文件搜索、侧键返回/前进、菜单返回、
+  键盘返回及前进。同文件 b.txt:60→40 见 same-file-new、same-file-back。
+- visual-navigation-fidelity-bottom/（PlicoTest612d450ac5cd4663b46915cfd11536b4）
+  bottom-first→bottom-second→bottom-source→bottom-back→bottom-forward→bottom-back-again。
+  F7、F4、菜单 Back、侧键 Forward、Ctrl+Alt+Left 恢复 6f90322 的 a.txt 第 50 行，
+  三张底部预览中第 50 行高亮的截图裁切位置一致。
+- visual-navigation-fidelity-cn/（PlicoTestdf2b4c5f0f4e47d5a04e8df90c1257ca）
+  同尺寸浅色中文 Plico 的菜单、Search Everywhere 与 Find in Files 两项实点后的输入界面和
+  Esc 关闭，见 menu-cn、search-everywhere-cn、find-in-files-cn、menu-cn-dismissed。
+三组同名 txt 记录位置与历史状态，stdout/stderr 记录测试退出和事件序列。
+最终定向 desktop 5/5 通过、202 项过滤，artifacts/test-runs/3268-18f2de7c6b46eaac-0。
+包括侧键真实 GPUI 路径、原地跳转保留 Forward、原底部位置及关闭预览、刷新、失效文件、
+异步请求替代、搜索草稿与焦点。完整套件、WSL 新一轮原生验收由集成阶段统一进行。
+
+保留差异：Plico 的主菜单范围是现有 Navigate 与 Git；Search Everywhere 调用双 Shift
+文件搜索、Find in Files 调用现有项目全文搜索。Rebased 的其余 IDE 菜单、搜索类型以及
+系统语言决定的向左/向右箭头字样在 Plico 尚有差异。共享工具栏、菜单圆角、间距和
+编辑器外观也有剩余像素差异。Plico 编辑与审阅共用项目导航是此前明确的产品目标，
+底部预览返回仍保留当前筛选并尊重用户关闭。未验证物理侧键硬件、新一轮 WSL 原生、
+Rebased 浅色中文界面；Windows 侧键使用原生窗口的 GPUI 输入派发验证。

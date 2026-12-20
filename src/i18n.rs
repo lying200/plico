@@ -197,6 +197,7 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Server" => "服务器：",
         "Back" => "返回",
         "Navigate" => "导航",
+        "Search Everywhere" => "随处搜索",
         "Forward" => "前进",
         "Generate…" => "生成…",
         "or" => "或",

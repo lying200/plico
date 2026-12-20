@@ -173,6 +173,10 @@ pub struct Review {
     repo: Repository,
     project_roots: Entity<project_roots::ProjectRoots>,
     main_menu_unshallow: Option<Repository>,
+    main_menu_focus: FocusHandle,
+    main_menu_expanded: bool,
+    main_menu_popup: Option<chrome::MainMenuSection>,
+    main_menu_origin: Option<FocusHandle>,
     shallow_startup: unshallow_notice::Startup,
     project_roots_subscription: Option<Subscription>,
     welcome: bool,
@@ -391,6 +395,10 @@ impl Review {
             project_roots_subscription: None,
             project_roots: cx.new(|cx| project_roots::ProjectRoots::open(path.clone(), cx)),
             main_menu_unshallow: None,
+            main_menu_focus: cx.focus_handle(),
+            main_menu_expanded: false,
+            main_menu_popup: None,
+            main_menu_origin: None,
             shallow_startup: Default::default(),
             snapshot: None,
             log: Default::default(),
@@ -816,10 +824,32 @@ impl Render for Review {
             .track_focus(&self.focus)
             .key_context("Review")
             .on_modifiers_changed(cx.listener(Self::shift_changed))
-            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.shift_taps = Default::default()))
+            .capture_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, w, cx| {
+                s.shift_taps = Default::default();
+                if s.main_menu_expanded
+                    && s.main_menu_popup.is_none()
+                    && (event.position.y > px(40.) || event.position.x > px(240.))
+                {
+                    s.close_main_menu(cx);
+                }
+                if let MouseButton::Navigate(direction) = event.button {
+                    let forward = direction == NavigationDirection::Forward;
+                    if !s.main_menu_expanded && s.can_review_navigate_in(forward, w, cx) {
+                        s.review_navigate(forward, w, cx);
+                        cx.stop_propagation();
+                    }
+                }
+            }))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.shift_taps = Default::default();
-                if event.keystroke.key == "escape" && s.cancel_tool_drag(w, cx) { cx.stop_propagation(); }
+                if event.keystroke.key == "escape" {
+                    if s.main_menu_expanded && s.main_menu_popup.is_none() {
+                        s.close_main_menu(cx);
+                        cx.stop_propagation();
+                    } else if s.cancel_tool_drag(w, cx) {
+                        cx.stop_propagation();
+                    }
+                }
             }))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.open(w, cx)))
             .on_action(cx.listener(|s, _: &OpenSettings, w, cx| s.open_settings(w, cx)))
@@ -847,6 +877,10 @@ impl Render for Review {
                 else if let Some(index) = s.active_branch_compare_index() { let id = s.branch_compare_tabs[index].entity_id(); s.close_editor_ids(vec![id], Some(id), w, cx); }
             }))
             .on_action(cx.listener(|s, _: &Back, w, cx| {
+                if s.main_menu_expanded {
+                    s.close_main_menu(cx);
+                    return;
+                }
                 s.close_settings(cx);
                 if let Some(tab) = s.active_file_index().and_then(|index| s.file_tabs.get(index)) {
                     tab.update(cx, |tab, cx| tab.escape(w, cx));

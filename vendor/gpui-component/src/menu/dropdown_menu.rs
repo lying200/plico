@@ -41,6 +41,7 @@ pub struct DropdownMenuPopover<T: Selectable + IntoElement + 'static> {
     builder: Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>,
     on_open_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
     open: Option<bool>,
+    clear_on_close: bool,
 }
 
 impl<T> DropdownMenuPopover<T>
@@ -61,12 +62,19 @@ where
             builder: Rc::new(builder),
             on_open_change: None,
             open: None,
+            clear_on_close: false,
         }
     }
 
     /// Control visibility from the owner, sharing the normal mouse menu lifecycle.
     pub fn open(mut self, open: bool) -> Self {
         self.open = Some(open);
+        self
+    }
+
+    /// Discard the cached menu when the owner closes a controlled popup.
+    pub fn clear_on_close(mut self, clear: bool) -> Self {
+        self.clear_on_close = clear;
         self
     }
 
@@ -125,6 +133,9 @@ where
         let builder = self.builder.clone();
         let menu_state =
             window.use_keyed_state(self.id.clone(), cx, |_, _| DropdownMenuState::default());
+        if self.clear_on_close && self.open == Some(false) && menu_state.read(cx).menu.is_some() {
+            menu_state.update(cx, |state, _| state.menu = None);
+        }
 
         Popover::new(SharedString::from(format!("popover:{}", self.id)))
             .when_some(self.open, |this, open| this.open(open))

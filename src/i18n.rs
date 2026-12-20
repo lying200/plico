@@ -159,6 +159,8 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Previous Occurrence" => "上一个匹配项",
         "Next Occurrence" => "下一个匹配项",
         "Hide Find Window" => "隐藏查找窗口",
+        "Rerun" => "重新运行",
+        "Find Settings" => "查找设置",
         "Files" => "文件",
         "Project Files" => "项目文件",
         "Top files" => "仅显示前",

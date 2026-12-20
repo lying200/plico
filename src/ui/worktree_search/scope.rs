@@ -37,7 +37,8 @@ impl Panel {
                 return;
             }
         };
-        let selected = saved
+        let selected = self
+            .scopes
             .selected(self.files_only)
             .and_then(|name| saved.items.iter().position(|item| item.name == name))
             .unwrap_or(0);

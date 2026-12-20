@@ -7,7 +7,7 @@ pub(super) use find_window::FindWindow;
 mod file_list;
 mod scope;
 use controls::{Filters, RangeMode};
-use scanner::exclusions::Scopes;
+use scanner::exclusions::{NamedScope, Scopes};
 
 const HIT_HEIGHT: f32 = 22.;
 
@@ -20,7 +20,9 @@ pub(super) struct Memory {
     mask: SharedString,
     masks: Vec<SharedString>,
     directory: SharedString,
-    in_directory: bool,
+    mode: RangeMode,
+    scope: Option<NamedScope>,
+    from_results: bool,
     position: Position,
 }
 
@@ -57,6 +59,7 @@ pub(super) struct Panel {
     mode: RangeMode,
     temporary_visible: bool,
     scopes: Scopes,
+    from_results: bool,
     last_scope: Option<String>,
     scope_editor: Option<Entity<scope::Editor>>,
     token: Cancel,
@@ -79,6 +82,14 @@ impl Drop for Panel {
 }
 
 impl Panel {
+    fn selected_scope(&self) -> Option<NamedScope> {
+        let name = self.scopes.selected(false)?;
+        self.scopes
+            .items
+            .iter()
+            .find(|item| item.name == name)
+            .cloned()
+    }
     fn stop(&mut self) {
         self.token.cancel();
         self.task = Task::ready(());
@@ -110,6 +121,7 @@ impl Panel {
         let root = self.root.clone();
         let files_only = self.files_only;
         let active = self.active.clone();
+        let snapshot = self.from_results.then(|| self.selected_scope());
         self.token = Cancel::default();
         let token = self.token.clone();
         self.task = cx.spawn(async move |this, cx| {
@@ -123,6 +135,16 @@ impl Panel {
                         scanner::find_files(&root, &text, active.as_deref(), &worker)
                     } else {
                         let options = filters.compile(&root, &mask, directory.as_deref())?;
+                        if let Some(scope) = snapshot {
+                            return scanner::search_snapshot(
+                                &root,
+                                &text,
+                                &exclude,
+                                &options,
+                                scope.as_ref().map(|s| s.pattern.as_str()),
+                                &worker,
+                            );
+                        }
                         scanner::search_with(&root, &text, &exclude, &options, &worker)
                     }
                 })
@@ -213,7 +235,9 @@ impl Panel {
             mask,
             masks,
             directory: self.directory.read(cx).value(),
-            in_directory: self.mode == RangeMode::Directory,
+            mode: self.mode,
+            scope: self.selected_scope(),
+            from_results: self.from_results,
             position: Position {
                 path: path.to_path_buf(),
                 line,
@@ -646,10 +670,19 @@ impl Review {
                 InputState::new(w, cx)
                     .default_value(memory.map(|m| m.directory.clone()).unwrap_or_default())
             });
-            let scopes = Scopes::load(&self.repo.path).unwrap_or_default();
-            let mode = if scopes.selected(files_only).is_some() {
+            let mut scopes = Scopes::load(&self.repo.path).unwrap_or_default();
+            let original = memory.filter(|m| m.from_results);
+            let mode = if let Some(saved) = original {
+                let name = saved
+                    .scope
+                    .as_ref()
+                    .filter(|scope| scopes.items.iter().any(|s| s.name == scope.name))
+                    .map(|scope| scope.name.clone());
+                scopes.select(false, name);
+                saved.mode
+            } else if scopes.selected(files_only).is_some() {
                 RangeMode::Named
-            } else if memory.is_some_and(|m| m.in_directory) {
+            } else if memory.is_some_and(|m| m.mode == RangeMode::Directory) {
                 RangeMode::Directory
             } else {
                 RangeMode::Project
@@ -685,6 +718,7 @@ impl Review {
                 mask,
                 directory,
                 mode,
+                from_results: original.is_some(),
                 last_scope: scopes.selected(files_only).map(str::to_owned),
                 scopes,
                 masks: memory

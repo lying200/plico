@@ -203,6 +203,7 @@ impl Panel {
     pub(super) fn scope_changed(&mut self, cx: &mut Context<Self>) {
         match Scopes::load(&self.root) {
             Ok(scopes) => {
+                self.from_results = false;
                 self.scopes = scopes;
                 self.last_scope = self.scopes.selected(self.files_only).map(str::to_owned);
                 if self.scopes.selected(self.files_only).is_some() {
@@ -236,6 +237,7 @@ impl Panel {
         });
         match result {
             Ok(scopes) => {
+                self.from_results = false;
                 self.scopes = scopes;
                 if mode == RangeMode::Named {
                     self.last_scope = self.scopes.selected(self.files_only).map(str::to_owned);

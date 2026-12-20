@@ -34,6 +34,7 @@ impl FindWindow {
 }
 
 struct Tab {
+    refresh: Option<RefreshTask>,
     memory: Memory,
     scope: String,
     hits: Vec<Hit>,
@@ -43,6 +44,17 @@ struct Tab {
     rows: Vec<Row>,
     selected: Row,
     scroll: UniformListScrollHandle,
+}
+
+struct RefreshTask {
+    token: Cancel,
+    id: std::rc::Rc<()>,
+    _task: Task<()>,
+}
+impl Drop for RefreshTask {
+    fn drop(&mut self) {
+        self.token.cancel();
+    }
 }
 
 struct Group {
@@ -79,6 +91,12 @@ impl Tab {
             })
             .collect();
         let mut tab = Self {
+            refresh: None,
+            selected: if results.hits.is_empty() {
+                Row::Found
+            } else {
+                Row::Hit(0)
+            },
             memory,
             scope,
             hits: results.hits,
@@ -86,7 +104,6 @@ impl Tab {
             groups,
             collapsed: HashSet::new(),
             rows: vec![],
-            selected: Row::Hit(0),
             scroll: UniformListScrollHandle::new(),
         };
         for (i, g) in tab.groups.iter().enumerate() {
@@ -95,7 +112,7 @@ impl Tab {
             }
         }
         tab.rebuild();
-        tab.select(Row::Hit(0));
+        tab.select(tab.selected);
         tab
     }
     fn rebuild(&mut self) {
@@ -253,7 +270,8 @@ impl Panel {
             .get(self.selected)
             .map(|h| (h.path.clone(), h.line))
             .unwrap_or_default();
-        let memory = self.memory(&path, line, self.selected, cx);
+        let mut memory = self.memory(&path, line, self.selected, cx);
+        memory.from_results = true;
         let scope = match self.mode {
             RangeMode::Project => t("Project").to_owned(),
             RangeMode::Directory => memory.directory.to_string(),
@@ -291,6 +309,76 @@ impl Panel {
     }
 }
 impl Review {
+    // The filters belong to the tab. Its mask history, however, may predate other searches.
+    fn remember_tab(&mut self, mut memory: Memory) {
+        if let Some(current) = &self.search_memory {
+            memory.masks.clone_from(&current.masks);
+        }
+        self.search_memory = Some(memory);
+    }
+
+    fn edit_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.remember_tab(self.find_window.current().memory.clone());
+        self.find_in_files(w, cx);
+    }
+
+    fn rerun_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let root = self.repo.path.clone();
+        let tab = self.find_window.active();
+        if tab.refresh.is_some() {
+            return;
+        }
+        let request = tab.memory.clone();
+        let id = std::rc::Rc::new(());
+        let job = id.clone();
+        let token = Cancel::default();
+        let worker = token.clone();
+        let task = cx.spawn_in(w, async move |this, wx| {
+            let result = wx
+                .background_spawn(async move {
+                    let dir = (request.mode == RangeMode::Directory)
+                        .then_some(request.directory.as_ref());
+                    let options = request.filters.compile(&root, &request.mask, dir)?;
+                    scanner::search_snapshot(
+                        &root,
+                        &request.query,
+                        &request.exclude,
+                        &options,
+                        request.scope.as_ref().map(|s| s.pattern.as_str()),
+                        &worker,
+                    )
+                })
+                .await;
+            let _ = this.update_in(wx, |s, w, cx| {
+                // Tabs can move or close during a scan. Never use a captured index.
+                let Some(tab) = s.find_window.tabs.iter_mut().find(|t| {
+                    t.refresh
+                        .as_ref()
+                        .is_some_and(|r| std::rc::Rc::ptr_eq(&r.id, &job))
+                }) else {
+                    return;
+                };
+                tab.refresh = None;
+                match result {
+                    Ok(results) => *tab = Tab::new(tab.memory.clone(), tab.scope.clone(), results),
+                    Err(error) => w.push_notification(
+                        Notification::error(i18n::scope_error(&error))
+                            .title(t("Find"))
+                            .delivery(NotificationDelivery::InApp),
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        });
+        tab.refresh = Some(RefreshTask {
+            token,
+            id,
+            _task: task,
+        });
+        self.find_window.activate(w, cx);
+    }
+
     pub(in crate::ui) fn toggle_find_window(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.find_window.visible {
             self.find_window.visible = false;
@@ -341,17 +429,17 @@ impl Review {
                     index: i,
                     offset_in_view: 0.,
                 };
-                self.search_memory = Some(memory);
+                self.remember_tab(memory);
                 self.navigate_project_file(self.repo.path.clone(), path, Some(line), true, w, cx);
             }
-            Row::Query => {
-                self.search_memory = Some(tab.memory.clone());
-                self.find_in_files(w, cx);
-            }
+            Row::Query => self.edit_find(w, cx),
             _ => tab.toggle(row),
         }
     }
     fn next_find(&mut self, next: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.find_window.current().hits.is_empty() {
+            return;
+        }
         self.find_window.active().occurrence(next);
         self.activate_find_row(self.find_window.current().selected, true, w, cx);
     }

@@ -107,3 +107,136 @@ fn send_reuse_keep_preview_navigate_and_close(cx: &mut gpui::TestAppContext) {
     });
     fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn rerun_keeps_tab_scope_and_recent_masks_when_project_selection_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!("plico-tab-scope-{}", std::process::id()));
+    for name in ["甲 文件", "乙"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("x.txt"), "needle").unwrap();
+    }
+    let mut scopes = Scopes {
+        items: vec![
+            NamedScope {
+                name: "A".into(),
+                pattern: "file:甲 文件//*".into(),
+            },
+            NamedScope {
+                name: "B".into(),
+                pattern: "file:乙//*".into(),
+            },
+        ],
+        text: Some("A".into()),
+        files: None,
+    };
+    scopes.save(&root).unwrap();
+    cx.update(gpui::component::init);
+    cx.update(crate::ui::init);
+    let mut review = None;
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let view = cx.new(|cx| Review::new(PathBuf::new(), 100, None, w, cx));
+        review = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let review = review.unwrap();
+    cx.update(|w, cx| {
+        review.update(cx, |s, cx| {
+            s.welcome = false;
+            s.repo = Repository::new(&root);
+            s.focus.focus(w, cx);
+            cx.notify();
+        })
+    });
+    settle(cx);
+    for (name, mask) in [("A", "*.txt"), ("B", "!*.md")] {
+        cx.simulate_keystrokes("ctrl-shift-f");
+        settle(cx);
+        cx.simulate_input("needle");
+        let panel = review.read_with(cx, |s, _| {
+            s.search_panel.as_ref().unwrap().upgrade().unwrap()
+        });
+        cx.update(|w, cx| {
+            panel.update(cx, |s, cx| {
+                s.new_tab = true;
+                s.filters.mask = true;
+                s.mask.update(cx, |field, cx| field.set_value(mask, w, cx));
+                s.choose(RangeMode::Named, Some(name.into()), w, cx);
+            })
+        });
+        settle(cx);
+        cx.simulate_keystrokes("ctrl-enter");
+        settle(cx);
+    }
+    fs::write(root.join("甲 文件/new.txt"), "needle").unwrap();
+    cx.update(|w, cx| {
+        review.update(cx, |s, cx| {
+            let f = &mut s.find_window;
+            assert_eq!(f.tabs.len(), 2);
+            assert_eq!(f.tabs[0].hits.len(), 1);
+            assert_eq!(f.tabs[1].hits.len(), 1);
+            f.selected = 0;
+            s.rerun_find(w, cx);
+            s.find_window.selected = 1;
+        })
+    });
+    settle(cx);
+    review.read_with(cx, |s, _| {
+        let f = &s.find_window;
+        assert_eq!(f.selected, 1);
+        assert_eq!(f.tabs[0].hits.len(), 2);
+        assert!(f.tabs[0].hits.iter().all(|h| h.path.starts_with("甲 文件")));
+        assert!(f.tabs[1].hits[0].path.starts_with("乙"));
+    });
+    scopes.text = Some("B".into());
+    scopes.items.remove(0);
+    scopes.save(&root).unwrap();
+    cx.update(|w, cx| {
+        review.update(cx, |s, cx| {
+            s.find_window.selected = 0;
+            s.edit_find(w, cx);
+        })
+    });
+    settle(cx);
+    review.read_with(cx, |s, cx| {
+        let panel = s.search_panel.as_ref().unwrap().upgrade().unwrap();
+        let p = panel.read(cx);
+        assert!(p.mode == RangeMode::Named && p.scopes.selected(false).is_none());
+        assert_eq!(p.results.hits.len(), 3);
+        assert_eq!(p.masks[0], "!*.md");
+        assert_eq!(p.mask.read(cx).value(), "*.txt");
+    });
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    cx.update(|w, cx| review.update(cx, |s, cx| s.activate_find_row(Row::Hit(0), true, w, cx)));
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-shift-f");
+    settle(cx);
+    review.read_with(cx, |s, cx| {
+        let panel = s.search_panel.as_ref().unwrap().upgrade().unwrap();
+        assert_eq!(panel.read(cx).results.hits.len(), 3);
+        assert_eq!(panel.read(cx).masks[0], "!*.md");
+    });
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert_eq!(Scopes::load(&root).unwrap(), scopes);
+    cx.update(|w, cx| {
+        review.update(cx, |s, cx| {
+            s.rerun_find(w, cx);
+            let token = s
+                .find_window
+                .current()
+                .refresh
+                .as_ref()
+                .unwrap()
+                .token
+                .clone();
+            s.close_find_tab(0, w, cx);
+            assert!(token.cancelled());
+        })
+    });
+    settle(cx);
+    review.read_with(cx, |s, _| assert_eq!(s.find_window.current().scope, "B"));
+    fs::remove_dir_all(root).unwrap();
+}

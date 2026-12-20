@@ -30,6 +30,23 @@ GPUI 按键与鼠标事件派发，未测物理按键。结果标签最多 4 个
 按目录组而非 IDE 模块分类，补文件名区分同目录命中，保留缩略上下文。未做固定标签、
 IDE 高级分组与独立预览编辑；提示位置、工具栏密度和字体仍有差异。
 
+追加实现前在 PlicoTesta364afcb0ab44d14b23e1b9545fd369b 同条件复测。
+real/rerunA、rerunAResult 是 Local files 51 项；rerunBReady、rerunBResult 是 src 目录
+45 项。切回 A 后在独立夹具 generated 增加一个命中，点树左上圆箭头，未弹框，
+两标签不变，rerunHome 为 A 的 52 项；齿轮 rerunSettings 打开 A 的设置。改名或
+删除后圆箭头仍搜 52 项，齿轮回 All Places 54 项（renRerun、renGear、deleteRerun、
+deleteGear）。同 commit 的 FindInProjectManager 克隆 FindModel，UsageViewImpl.doReRun
+沿用搜索工厂，UsageViewTest 测目标恢复；StringUsageTarget.showSettings 回传查找模型。
+映射到 find_window 的可取消原位重查和独立设置入口，保留每次查询的范围表达式。
+重新打开设置时按名称查找，改名或删除后显示 All Places，仍不覆盖其他标签的范围；
+最近文件掩码按会话合并。
+
+同仓库实测 `artifacts/search/visual-rerun2/` 的 A → B → return 分别为命名范围
+50 项、目录 45 项、返回 A；在 generated 与 lib 各补一条命中后，after、gear 仅见
+51 项。removed、retained、fallback、reopen 为删除最后范围后重查原标签 51 项、
+齿轮及打开命中后重开均为 All Places 52 项。visual-rerunWsl/again、gear 是
+legion-wsl 命名范围 3 项，未含被排除目录。Plico 未另做改名后的原生截图。
+
 ## 全文搜索文件掩码、命中与焦点
 
 实施前在下节同一隔离 Windows 会话复测，`artifacts/search/real/`。入口 entry →

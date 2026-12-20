@@ -32,6 +32,9 @@ impl Review {
                             .border_color(rgb(p.drop_border))
                     })
                     .when(!active, |h| h.hover(|h| h.bg(rgb(p.hover))))
+                    .when(tab.refresh.is_some(), |v| {
+                        v.child(gpui_kit::component::spinner::Spinner::new().small())
+                    })
                     .child(div().min_w_0().truncate().child(label.clone()))
                     .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
                     .child(
@@ -81,20 +84,23 @@ impl Review {
             .id("find-tools")
             .overflow_y_scroll()
             .child(
-                tool("find-again", "search_dark.svg", "Find in Files").on_click(cx.listener(
-                    |s, _, w, cx| {
-                        s.search_memory = Some(s.find_window.current().memory.clone());
-                        s.find_in_files(w, cx);
-                    },
-                )),
+                tool("find-rerun", "refresh_dark.svg", "Rerun")
+                    .disabled(self.find_window.current().refresh.is_some())
+                    .on_click(cx.listener(|s, _, w, cx| s.rerun_find(w, cx))),
             )
             .child(
                 tool("find-previous", "up_dark.svg", "Previous Occurrence")
+                    .disabled(self.find_window.current().hits.is_empty())
                     .on_click(cx.listener(|s, _, w, cx| s.next_find(false, w, cx))),
             )
             .child(
                 tool("find-next", "down_dark.svg", "Next Occurrence")
+                    .disabled(self.find_window.current().hits.is_empty())
                     .on_click(cx.listener(|s, _, w, cx| s.next_find(true, w, cx))),
+            )
+            .child(
+                tool("find-again", "settings_dark.svg", "Find Settings")
+                    .on_click(cx.listener(|s, _, w, cx| s.edit_find(w, cx))),
             )
             .child(
                 tool("find-expand", "expandAll_dark.svg", "Expand All").on_click(cx.listener(

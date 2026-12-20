@@ -98,6 +98,7 @@ fn run(
 
 enum Scope<'a> {
     Text(&'a str),
+    Snapshot(&'a str, Option<&'a str>),
     Files(Option<&'a Path>),
 }
 
@@ -160,6 +161,25 @@ pub fn search_with(
     scan_with(root, query, options, Scope::Text(exclude), cancel, |_| {})
 }
 
+/// A Find tab keeps its original scope even if another tab changes the project default.
+pub fn search_snapshot(
+    root: &Path,
+    query: &str,
+    exclude: &str,
+    options: &Options,
+    pattern: Option<&str>,
+    cancel: &Cancel,
+) -> Result<Results, String> {
+    scan_with(
+        root,
+        query,
+        options,
+        Scope::Snapshot(exclude, pattern),
+        cancel,
+        |_| {},
+    )
+}
+
 fn scan_with(
     root: &Path,
     query: &str,
@@ -169,7 +189,7 @@ fn scan_with(
     visit: impl Fn(&Path),
 ) -> Result<Results, String> {
     let exclude = match scope {
-        Scope::Text(s) => s,
+        Scope::Text(s) | Scope::Snapshot(s, _) => s,
         Scope::Files(_) => "",
     };
     check(cancel)?;
@@ -181,7 +201,7 @@ fn scan_with(
     let _slot = scanner_slot(cancel)?;
     check(cancel)?;
     let target = match scope {
-        Scope::Text(_) => Target::Text(options.expression(query)?),
+        Scope::Text(_) | Scope::Snapshot(_, _) => Target::Text(options.expression(query)?),
         Scope::Files(active) => {
             let Some(mut names) = names::Matcher::new(query) else {
                 return Ok(Results::default());
@@ -195,7 +215,12 @@ fn scan_with(
             Target::Files(names)
         }
     };
-    let selected = exclusions::Scopes::active(root, matches!(scope, Scope::Files(_)))?;
+    let selected = match scope {
+        Scope::Snapshot(_, pattern) => pattern
+            .map(|s| exclusions::Pattern::parse(root, s))
+            .transpose()?,
+        _ => exclusions::Scopes::active(root, matches!(scope, Scope::Files(_)))?,
+    };
     if selected
         .as_ref()
         .is_some_and(|p| !p.may_include_dir(Path::new("")))

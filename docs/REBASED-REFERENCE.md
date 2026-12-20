@@ -15932,6 +15932,23 @@ loading/fetch-dark-20261219-154704-684/30-fetch-corner.png 至 33-reload-corner.
 
 最终构建补测 loading/ordinary-dark-20261219-155407-254 和 loading/fetch-dark-20261219-155502-893，两项通过。配置刷新期间 36 个采样帧均无覆盖、空文件或预览消失。对照刷新前、刷新中和刷新后，Log、文件、详情和 Diff 区域像素差异为零。详见 loading/final-pixels.txt、verify-final-render.log。
 
+## 源码逐行 Git 注释（2026-12-20，替代顶部提示）
+
+Windows Rebased 1.1.20（262.10968.SNAPSHOT），独立配置和 PlicoTest 独立桌面，沿用下节临时仓库、bare 和中文空格文件。以下局部截图在 `artifacts/line-history/gutter/`，英文深色，150%。独立配置首次打开为传统菜单（`opened.png`、`menu.png`、`blame.png`），重开为 Islands（`ref2.png`），布局以后者为准。
+
+* 行号栏右击首项 Annotate with Git Blame，无快捷键显示。Islands 开关对应 `checked.png`、`off.png`、`islands.png`，原 67 逻辑像素的行号栏增至 171，注释位于行号左侧。22 逻辑像素行高，同提交连续行仍重复 Yesterday 和作者，Bob 的最新提交文字更亮，光标行底色延伸至行号；悬停出现完整提交号、作者邮箱、日期时间和说明（`hover.png`）。
+* 第二行键入 3，磁盘仍为 42，只有该行留白（`draft.png`）。再次打开后在行尾执行 EditorEnter、EditorDeleteLine，新增空行无注释，Alice 下移后复位（`plus.png`、`minus.png`）。注释右键见 `ops-menu.png`、`blank-menu.png`，空行 Show Diff 禁用且无复制项。Close Annotations 收回注释（`closed.png`）。左击 Bob 激活 Log 并选中 Update value，焦点转至文件树；双击项目树原文件后注释仍在（`jump.png`、`restored.png`）。Show Diff 打开父提交与该版本的只读对比（`diff.png`），Show in File History 打开底部历史（`history-pane.png`）。参考端异常、取消中的加载、系统剪贴板和键盘组合未验证。
+* 核对 detachhead/rebased `ce76b45f93425c39f2a211f1174e6679c9ece0aa`（未认定与二进制完全同版）。在下节源码基础上复核 platform/vcs-impl 的 AnnotateToggleAction（按提交日期顺序分配背景）、AnnotationPresentation（当前版本强调）、AspectAnnotationFieldGutter、AnnotationGutterLineConvertorProxy 和 UpToDateLineNumberProviderImpl（非近似地转回 VCS 行号，变更行无文字和动作），及 AnnotateLineModificationDetailsTest 的多行增删替换。platform/platform-impl 的 EditorGutterComponentImpl 绘制可见行，续行仅延伸背景。git4idea 的 GitAnnotationProvider 对固定版本读 porcelain，GitFileAnnotation 按行提供提示和定位。
+* Plico 在 project_view/line_history 复用编辑器逻辑行范围，替换文件顶部开关和信息条。line_history 使用受限批量读取和后台草稿映射，WSL 只接受固定范围、完整哈希和单一路径。保留已有根限定 Log 跳转，隐藏释放数据并保留标签开关。不添加 IDE 书签等无关操作。
+
+Windows 原生 Plico 对照（同目录、同文件、150%、独立桌面，另测 legion-wsl 的同提交副本）：
+
+* `pf-ready-detail.png` → `pf-draft-detail.png` → `pf-disabled-detail.png` → `pf-restored-detail.png`。第二行末尾键入 3，标签仍有草稿标记时仅该行留空，自动保存后 Show Diff 仍禁用，点击未跳转。Esc 后退格复原，Bob 恢复，行号菜单再次切换收起（`pf-off.png`）。`trace-42364.jsonl` 只记录一次 blame。WSL `wf-detail.png` → `wf-moved.png` → `wf-idle.png` → `wf-log.png`，`trace-43052.jsonl` 在第 30、60 秒复核索引及 HEAD，期间共一次 wsl-query blame。这里只统计注释请求，编辑器原有变更标记等另有查询。
+* `pl2-source-detail.png` → `pl2-entry.png` → `pl2-base.png`。日期和作者在行号左侧，按提交时间分色、HEAD 亮显，重复行保留文字。行号右键首项可切换并显示勾选，Soft-Wrap 独立开关（`pl2-checked-detail.png`）。`pl2-detail.png` 悬停可读完整哈希和摘要，左击 Bob 选中 Log 的 Update value（`pl2-goto.png`），切回恢复，Close Annotations 收起（`pl2-close.png`）。
+* `pl2-insert.png`、`pl2-delete.png` 实际 Enter 和退格，Alice 从第 3 行移至第 4 行再回位。`pl2-wrapped.png` 外部插入的长行跨五行，下一逻辑行仍对齐。按逻辑行绘制，编辑器保有草稿、光标和预编辑，变动行空白。后台只映射精确相等的行，限制 5 MiB 文档、5 万行、8 MiB Git 输出，超限提示。切换标签释放快照，文件保存和兜底轮询复核根、索引、HEAD 后复用。
+* `ws-actions.png` 右击不被提示遮挡，Show Diff 打开 Bob 的只读 1 → 42（`ws-diff.png`），Alice 跳至 Add sample（`ws-jump.png`）。`zh-detail.png`、`zh-still.png`、`zh-history2.png` 为中文浅色和 16 号编辑器，Show in File History 复用独立历史标签并定位 Bob。未触碰系统剪贴板。后台测试覆盖 IME 预编辑、取消、同哈希多仓和 4096 行插删。
+* 差异保留在编辑器原有文件名行、行号栏及菜单间距。英文样本注释宽 156、行高 30 物理像素（参考 150、33），采用 Plico 编辑器字号和深浅配色。文件历史沿用标签而非底部面板。仅提供关闭、差异、复制提交号和文件历史，未移植 View、Options、历史版本再注释及 IDE 书签。重命名前找不到同路径时 Diff 报错。未核对 Log 跳转后的精确键盘焦点、屏幕缩放切换、滚轮与剪贴板结果。
+
 ## 源码当前行 Git 追溯（2026-12-19）
 
 Windows Rebased 1.1.20（262.10968.SNAPSHOT），独立桌面 PlicoTestf554ebcc079c43ed884030d5730e405d、独立配置及临时 main 与本地 bare origin。截图均在 `artifacts/line-history/`。Alice 的 8be4382 新建四行无末尾换行的 `示例 file.rs`，Bob 的 b55bd6c 只改第二行。

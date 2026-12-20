@@ -114,16 +114,16 @@ fn request(root: &str, args: &[&OsStr]) -> Option<Vec<u8>> {
     {
         [
             "blame",
-            "--line-porcelain",
+            "--porcelain",
             "--no-textconv",
             "--encoding=UTF-8",
             "-L",
-            range,
+            "1,50001",
+            revision,
             "--",
             path,
-        ] if range.split_once(',').is_some_and(|(a, b)| {
-            a == b && a.bytes().all(|c| c.is_ascii_digit()) && a.parse::<u32>().is_ok_and(|n| n > 0)
-        }) && !path.contains(':')
+        ] if super::is_oid(revision)
+            && !path.contains(':')
             && path.split('/').all(|p| !matches!(p, "" | "." | "..")) => {}
         ["status", "--porcelain=v1", ..]
         | ["--no-literal-pathspecs", "status", "--porcelain=v1", ..]

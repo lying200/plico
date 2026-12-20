@@ -4,17 +4,18 @@ use sha2::{Digest, Sha256};
 use std::{cell::Cell, os::windows::process::CommandExt};
 
 #[test]
-fn line_history_accepts_only_one_literal_line() {
-    let allowed = |range: &str, path: &str| {
+fn line_history_accepts_only_bounded_literal_blame() {
+    let allowed = |range: &str, revision: &str, path: &str| {
         request(
             "/repo",
             &[
                 "blame",
-                "--line-porcelain",
+                "--porcelain",
                 "--no-textconv",
                 "--encoding=UTF-8",
                 "-L",
                 range,
+                revision,
                 "--",
                 path,
             ]
@@ -22,12 +23,23 @@ fn line_history_accepts_only_one_literal_line() {
         )
         .is_some()
     };
-    assert!(allowed("123,123", "src/示例 file.rs"));
+    let hash = "a".repeat(40);
+    assert!(allowed("1,50001", &hash, "src/示例 file.rs"));
+    for revision in [
+        "HEAD",
+        "--textconv",
+        "-c",
+        "--output=x",
+        "--contents",
+        "/tmp/x",
+    ] {
+        assert!(!allowed("1,50001", revision, "file"));
+    }
     for range in ["0,0", "1,2", "+2,+2", "1", "/f/,/f/", "1,1,2"] {
-        assert!(!allowed(range, "file"));
+        assert!(!allowed(range, &hash, "file"));
     }
     for path in ["", "../other", "/file", ":(icase,literal)file", "a/./b"] {
-        assert!(!allowed("2,2", path));
+        assert!(!allowed("1,50001", &hash, path));
     }
 }
 thread_local! {

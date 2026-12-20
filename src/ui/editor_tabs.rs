@@ -659,6 +659,43 @@ impl Review {
         cx.subscribe_in(
             tab,
             window,
+            |s, tab, event: &crate::project_view::ShowLineDiff, w, cx| {
+                if s.active_file_index().and_then(|i| s.file_tabs.get(i)) != Some(&tab) {
+                    return;
+                }
+                let target = event.0.clone();
+                let origin = s.review_place(cx);
+                let index = if let Some(index) = s
+                    .tabs
+                    .iter()
+                    .position(|t| t.read(cx).target.identity() == target.identity())
+                {
+                    index
+                } else {
+                    let Ok(chain) =
+                        diff_target::Chain::new(&target, std::slice::from_ref(target.change()))
+                    else {
+                        return;
+                    };
+                    let diff = cx.new(|_| {
+                        let mut diff = DiffTab::new(target, chain);
+                        diff.documents = s.documents.clone();
+                        diff
+                    });
+                    s.subscribe_diff_navigation(&diff, cx);
+                    cx.observe(&diff, |_, _, cx| cx.notify()).detach();
+                    s.insert_editor_tab(diff.entity_id());
+                    s.tabs.push(diff);
+                    s.tabs.len() - 1
+                };
+                s.activate_diff_tab(index, w, cx);
+                s.record_review_navigation(origin, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            tab,
+            window,
             |s, tab, event: &crate::project_view::ShowLineCommit, w, cx| {
                 if s.active_file_index().and_then(|i| s.file_tabs.get(i)) != Some(&tab) {
                     return;
@@ -697,7 +734,7 @@ impl Review {
         cx.subscribe_in(
             tab,
             window,
-            |s, _, event: &crate::project_view::HistoryRequested, window, cx| {
+            |s, source, event: &crate::project_view::HistoryRequested, window, cx| {
                 if let Some(selection) = event.selection.clone() {
                     let owner = cx.entity().downgrade();
                     let main_window = window.window_handle();
@@ -721,27 +758,30 @@ impl Review {
                     }
                     return;
                 }
-                if let Some(index) = s
-                    .file_tabs
-                    .iter()
-                    .position(|t| t.read(cx).history && t.read(cx).path == event.path)
-                {
+                let root = source.read(cx).root().to_owned();
+                if let Some(index) = s.file_tabs.iter().position(|t| {
+                    t.read(cx).history && t.read(cx).path == event.path && t.read(cx).root() == root
+                }) {
                     s.activate_editor_neighbor(Some(s.file_tabs[index].entity_id()), window, cx);
+                    if let Some(hash) = &event.revision {
+                        s.file_tabs[index].update(cx, |tab, cx| tab.show_revision(hash, cx));
+                    }
                     return;
                 }
-                let tab = cx.new(|_| {
-                    crate::project_view::FileTab::history(s.repo.path.clone(), event.path.clone())
-                });
+                let tab =
+                    cx.new(|_| crate::project_view::FileTab::history(root, event.path.clone()));
                 s.subscribe_file_history(&tab, window, cx);
                 s.insert_editor_tab(tab.entity_id());
                 s.leave_diff_tab(cx);
                 s.file_tabs.push(tab);
                 s.editor_tabs
                     .activate(s.file_tabs.last().unwrap().entity_id());
-                s.file_tabs
-                    .last()
-                    .unwrap()
-                    .update(cx, |t, cx| t.activate(cx));
+                s.file_tabs.last().unwrap().update(cx, |t, cx| {
+                    t.activate(cx);
+                    if let Some(hash) = &event.revision {
+                        t.show_revision(hash, cx);
+                    }
+                });
                 cx.notify();
             },
         )

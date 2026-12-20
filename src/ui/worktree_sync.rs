@@ -249,8 +249,22 @@ impl Review {
         if let Some(tab) = self.active_file_index().and_then(|i| self.file_tabs.get(i)) {
             let file = tab.read(cx);
             if let Ok(path) = file.root().join(&file.path).strip_prefix(root) {
-                if batch.baseline_changed() || batch.membership || batch.affects(path) {
-                    tab.update(cx, |file, cx| file.refresh_line_history(cx));
+                let attributes = batch
+                    .paths
+                    .iter()
+                    .any(|p| p.file_name().is_some_and(|n| n == ".gitattributes"));
+                if batch.baseline_changed() || batch.membership || attributes || batch.affects(path)
+                {
+                    // The periodic WSL fallback reports all + index even if no
+                    // revision changed. Recheck identity without re-blaming.
+                    let reuse = !batch.refs
+                        && !batch.shallow
+                        && !batch.interpretation
+                        && !batch.configuration
+                        && !batch.diff_configuration
+                        && !batch.membership
+                        && !attributes;
+                    tab.update(cx, |file, cx| file.refresh_line_history(reuse, cx));
                 }
             }
         }

@@ -80,6 +80,7 @@ pub struct HistoryView {
     preview_before: Option<Revision>,
     last_source_position: Option<(bool, usize)>,
     restore: Option<ReadingState>,
+    requested_revision: Option<String>,
     repo: Repository,
     path: std::path::PathBuf,
     selection: Option<Selection>,
@@ -118,6 +119,25 @@ impl Drop for HistoryView {
     }
 }
 impl HistoryView {
+    pub fn show_revision(&mut self, hash: &str, cx: &mut Context<Self>) {
+        self.requested_revision = Some(hash.to_owned());
+        self.select_requested_revision(cx);
+    }
+    fn select_requested_revision(&mut self, cx: &mut Context<Self>) {
+        let Some(hash) = &self.requested_revision else {
+            return;
+        };
+        if let Some(row) =
+            (0..self.visible.len()).find(|&i| self.revision(i).is_some_and(|r| r.id == *hash))
+        {
+            self.requested_revision = None;
+            self.select(row, cx);
+        } else if !self.loading && !self.history.more {
+            self.requested_revision = None;
+            self.error = Some(t("Revision unavailable").into());
+            cx.notify();
+        }
+    }
     pub fn new(
         repo: Repository,
         path: std::path::PathBuf,
@@ -174,6 +194,7 @@ impl HistoryView {
             preview_before: None,
             last_source_position: None,
             restore,
+            requested_revision: None,
             repo,
             path,
             selection,
@@ -387,6 +408,7 @@ impl HistoryView {
                         } else {
                             s.select(row, cx);
                         }
+                        s.select_requested_revision(cx);
                     }
                     Err(e) => {
                         if !continuation {

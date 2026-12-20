@@ -35,6 +35,18 @@ fn check(root: &Path) {
     };
     assert_eq!((author.as_str(), summary.as_str()), ("Bob", "Update value"));
     assert_eq!(*bob.root, root);
+    let target = diff_target(&bob, path, &token).unwrap();
+    assert_eq!(target.identity().repository, root);
+    assert_eq!(target.identity().revision.as_ref(), Some(&bob.hash));
+    assert_eq!(target.identity().path, path);
+    let snapshot = load(root, path, &token).unwrap();
+    let rows = snapshot
+        .map(std::str::from_utf8(&baseline).unwrap(), &token)
+        .unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[1].as_ref().unwrap().id, bob);
+    let reused = revalidate(root, path, &token, Some(snapshot.clone())).unwrap();
+    assert!(Arc::ptr_eq(&reused, &snapshot));
     assert!(matches!(query(3), Attribution::Commit{id,..} if id==alice));
     assert_eq!(query(4), Attribution::NoLine);
     let repo = Repository::new(root);
@@ -146,7 +158,10 @@ fn local_lines_and_nested_worktrees() {
         "Add sample",
     ]);
     fs::write(&file, second).unwrap();
+    let old = load(&dir, &path, &token).unwrap();
     git(&["commit", "-am", "Update value"]);
+    let updated = revalidate(&dir, &path, &token, Some(old.clone())).unwrap();
+    assert_ne!(old.head, updated.head);
     check(&root);
     assert!(matches!(query(1),Attribution::Commit{id,..} if *id.root==root));
     fs::write(&file, format!("inserted\r\n{second}\r\n")).unwrap();
@@ -157,6 +172,33 @@ fn local_lines_and_nested_worktrees() {
     assert_eq!(query(0), Attribution::Uncommitted);
     assert!(matches!(query(2),Attribution::Commit{author,..} if author=="Bob"));
     assert_eq!(query(5), Attribution::NoLine);
+    let large = (1..=4096)
+        .map(|n| format!("line {n}\n"))
+        .collect::<String>();
+    fs::write(root.join("多行 file.rs"), &large).unwrap();
+    git(&["add", "--", "多行 file.rs"]);
+    assert_eq!(
+        load(&root, Path::new("多行 file.rs"), &token).unwrap_err(),
+        "Uncommitted changes"
+    );
+    git(&["commit", "-m", "many rows"]);
+    let many = load(&root, Path::new("多行 file.rs"), &token).unwrap();
+    let rows = many
+        .map(
+            &large
+                .replace("line 100\n", "new\nline 100\n")
+                .replace("line 2600\n", ""),
+            &token,
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 4096);
+    assert!(rows[99].is_none());
+    assert_eq!(rows.iter().flatten().count(), 4095);
+    assert!(Arc::ptr_eq(
+        rows[0].as_ref().unwrap(),
+        rows[4095].as_ref().unwrap()
+    ));
+    assert!(many.map(&"x\n".repeat(50_001), &token).is_err());
     fs::write(root.join(".gitattributes"), "*.rs filter=unspecified\n").unwrap();
     assert!(
         lookup(&dir, &path, &fs::read(&file).unwrap(), 1, &token)
@@ -170,16 +212,32 @@ fn local_lines_and_nested_worktrees() {
 }
 
 #[test]
-fn response_must_match_one_exact_row() {
+fn mappings_follow_insert_delete_replace_and_repeated_commits() {
     let repo = Repository::new(".");
+    let id = "a".repeat(40);
     let raw = format!(
-        "{} 1 2 1\nauthor Alice\nauthor-time 1\nsummary test\n\ttext\n",
-        "a".repeat(40)
+        "{id} 1 1 4\nauthor Alice\nauthor-mail <a@test>\nauthor-time 1\nsummary test\nfilename file\n\tone\n{id} 2 2\n\ttwo\n{id} 3 3\n\tthree\n{id} 4 4\n\tfour\n"
     );
-    assert!(parse(&repo, raw.as_bytes(), 1, "text").is_err());
-    assert!(parse(&repo, raw.repeat(2).as_bytes(), 2, "text").is_err());
-    assert_eq!(
-        parse(&repo, raw.as_bytes(), 2, "draft").unwrap(),
-        Attribution::Changed
+    let token = Cancel::default();
+    let read = |s: &str| parse(&repo, s.as_bytes(), &id, Path::new("file"), &token);
+    assert!(read(&raw.repeat(2)).is_err());
+    assert!(read(&raw.replace("2 2", "2 3")).is_err());
+    let map = read(&raw).unwrap();
+    let rows = map
+        .map("one\ninserted\ntwo\nchanged\nfour", &token)
+        .unwrap();
+    assert!(rows[1].is_none() && rows[3].is_none());
+    assert!(Arc::ptr_eq(
+        rows[0].as_ref().unwrap(),
+        rows[4].as_ref().unwrap()
+    ));
+    assert_eq!(rows[2].as_ref().unwrap().email, "<a@test>");
+    assert!(
+        map.map("two\nfour\n", &token)
+            .unwrap()
+            .iter()
+            .all(Option::is_some)
     );
+    token.cancel();
+    assert!(map.map("two", &token).is_err());
 }

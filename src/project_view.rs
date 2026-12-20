@@ -9,7 +9,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-pub use line_history::ShowLineCommit;
+pub use line_history::{ShowLineCommit, ShowLineDiff};
 use plico::{
     git::Cancel,
     i18n::t,
@@ -39,6 +39,7 @@ actions!(
 );
 pub struct FileSaved;
 pub struct HistoryRequested {
+    pub revision: Option<String>,
     pub path: PathBuf,
     pub selection: Option<plico::file_history::Selection>,
 }
@@ -848,6 +849,7 @@ pub struct FileTab {
     editing: Option<Entity<crate::editing::Editing>>,
     editing_subscriptions: Vec<Subscription>,
     changes: Option<Entity<crate::source_changes::SourceChanges>>,
+    annotations_enabled: bool,
     line_history: Option<line_history::Annotation>,
     status: Notice,
     token: Cancel,
@@ -890,6 +892,7 @@ impl FileTab {
             editing: None,
             editing_subscriptions: Vec::new(),
             changes: None,
+            annotations_enabled: false,
             line_history: None,
             status: Notice::Label(""),
             token: Cancel::default(),
@@ -912,7 +915,7 @@ impl FileTab {
                 if s.editing.as_ref().is_some_and(|d| d.read(cx).edited) {
                     s.preview = false;
                 }
-                s.refresh_line_history(cx);
+                s.remap_annotations(cx);
                 cx.notify();
             }));
         self.editing_subscriptions.push(
@@ -1045,6 +1048,11 @@ impl FileTab {
     pub fn history_source_request(&self, cx: &App) -> Option<crate::history_view::SourceRequest> {
         self.history_view.as_ref()?.read(cx).source_request(cx)
     }
+    pub fn show_revision(&self, hash: &str, cx: &mut Context<Self>) {
+        if let Some(view) = &self.history_view {
+            view.update(cx, |s, cx| s.show_revision(hash, cx));
+        }
+    }
     pub fn open_search_hit(&mut self, line: usize, cx: &mut Context<Self>) {
         // Reveal the source for this tab only. Preserve the saved Markdown layout.
         if self.markdown_mode == crate::markdown_preview::Mode::Preview
@@ -1095,6 +1103,7 @@ impl FileTab {
             None
         };
         cx.emit(HistoryRequested {
+            revision: None,
             path: self.path.clone(),
             selection,
         });
@@ -1360,6 +1369,14 @@ impl Render for FileTab {
                 });
             }
         }
+        if self.annotations_enabled
+            && self.line_history.is_none()
+            && self.viewer.is_some()
+            && !(self.markdown.is_some()
+                && self.markdown_mode == crate::markdown_preview::Mode::Preview)
+        {
+            self.start_annotations(window, cx);
+        }
         v_flex()
             .key_context("ProjectFileTab")
             .size_full()
@@ -1384,19 +1401,6 @@ impl Render for FileTab {
                                 .truncate()
                                 .child(self.path.to_string_lossy().into_owned()),
                         )
-                        .when(self.viewer.is_some(), |v| {
-                            v.child(
-                                Button::new("line-history")
-                                    .ghost()
-                                    .small()
-                                    .selected(self.line_history.is_some())
-                                    .label("Git Blame")
-                                    .tooltip(t("Annotate Current Line with Git Blame"))
-                                    .on_click(
-                                        cx.listener(|s, _, w, cx| s.toggle_line_history(w, cx)),
-                                    ),
-                            )
-                        })
                         .child(
                             Button::new("reload-file")
                                 .ghost()
@@ -1412,16 +1416,13 @@ impl Render for FileTab {
                     .and_then(|d| crate::editing::Editing::error_banner(d, &self.documents, cx)),
             )
             .when_some(self.viewer.clone(), |v, viewer| {
-                let toggle_label = if self.line_history.is_some() {
-                    "Close Annotations"
-                } else {
-                    "Annotate Current Line with Git Blame"
-                };
-                let v = v.children(self.line_annotation(cx));
+                let checked = self.line_history.is_some();
+                let width = self.annotation_width(cx);
+                let editor = viewer.clone();
                 let source = div()
+                    .ml(width)
                     .id("source-file-editor")
                     .relative()
-                    .w_full()
                     .flex_1()
                     .min_h_0()
                     .child(
@@ -1437,19 +1438,49 @@ impl Render for FileTab {
                             .text_size(crate::ui_font::editor_size(cx)),
                     )
                     .children(self.changes.clone())
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, window, cx| {
+                        let state = editor.read(cx);
+                        if state
+                            .source_gutter_right()
+                            .is_some_and(|right| window.mouse_position().x <= right)
+                        {
+                            let (wrap, numbers) = state.source_layout();
+                            let viewer = editor.clone();
+                            return menu
+                                .menu_with_check(
+                                    t("Annotate with Git Blame"),
+                                    checked,
+                                    Box::new(ToggleLineHistory),
+                                )
+                                .separator()
+                                .item(PopupMenuItem::new(t("Soft-Wrap")).checked(wrap).on_click(
+                                    move |_, _, cx| {
+                                        viewer.update(cx, |e, cx| {
+                                            e.restore_source_layout((!wrap, numbers), cx)
+                                        });
+                                    },
+                                ));
+                        }
                         menu.menu(t("Cut"), Box::new(gpui_kit::base::input::Cut))
                             .menu(t("Copy"), Box::new(gpui_kit::base::input::Copy))
                             .menu(t("Paste"), Box::new(gpui_kit::base::input::Paste))
                             .menu(t("Select All"), Box::new(gpui_kit::base::input::SelectAll))
                             .separator()
-                            .menu(t(toggle_label), Box::new(ToggleLineHistory))
                             .menu(t("Show History"), Box::new(ShowFileHistory))
                             .menu(
                                 t("Show History for Selection…"),
                                 Box::new(ShowSelectionHistory),
                             )
                     });
+                let source = div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .size_full()
+                    .child(source)
+                    .children(self.annotation_gutter(&viewer, width, cx));
                 use crate::markdown_preview::Mode;
                 match (&self.markdown, self.markdown_mode) {
                     (Some(preview), Mode::Preview) => {

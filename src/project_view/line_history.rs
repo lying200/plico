@@ -1,207 +1,263 @@
-//! Demand-driven current-line annotations. One owner per active source tab.
+//! The editor owns layout and preedit. Only visible source tabs retain blame.
+mod gutter;
 #[cfg(all(test, feature = "desktop-tests"))]
 mod tests;
 use super::*;
 use plico::{
-    line_history::{self, Attribution},
+    line_history::{self, Revision, Rows, Snapshot},
     project_log::CommitId,
 };
 use std::{sync::Arc, time::Duration};
 
 pub struct ShowLineCommit(pub CommitId);
+pub struct ShowLineDiff(pub plico::diff_target::Target);
 impl EventEmitter<ShowLineCommit> for FileTab {}
+impl EventEmitter<ShowLineDiff> for FileTab {}
 
 pub(super) struct Annotation {
-    row: usize,
-    composing: bool,
-    _cursor: Subscription,
     token: Cancel,
-    label: String,
-    id: Option<CommitId>,
-    _task: Task<()>,
+    mapping: Cancel,
+    snapshot: Option<Arc<Snapshot>>,
+    rows: Arc<Rows>,
+    error: Option<String>,
+    popup: Option<FocusHandle>,
+    composing: bool,
+    pending: bool,
+    mapped_text: Option<gpui_kit::component::Rope>,
+    _observer: Subscription,
+    load: Task<()>,
+    remap: Task<()>,
+    diff: Task<()>,
+    width: f32,
 }
 impl Drop for Annotation {
     fn drop(&mut self) {
-        self.token.cancel()
+        self.token.cancel();
+        self.mapping.cancel();
     }
 }
-
 impl FileTab {
     pub(super) fn toggle_line_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(viewer) = self.viewer.as_ref() else {
-            return;
-        };
-        if self.line_history.take().is_none() {
-            let cursor = cx.observe_in(viewer, window, |s, editor, w, cx| {
-                let Some(state) = &mut s.line_history else {
-                    return;
-                };
-                // Preedit can replace text without sending InputEvent::Change,
-                // even if the cursor stays on the same line.
-                let composing = editor.update(cx, |e, cx| e.marked_text_range(w, cx).is_some());
-                if state.composing != composing
-                    || state.row != editor.read(cx).cursor_position().line as usize
-                {
-                    state.composing = composing;
-                    s.refresh_line_history(cx);
-                }
-            });
-            self.line_history = Some(Annotation {
-                row: 0,
-                composing: false,
-                _cursor: cursor,
-                token: Cancel::default(),
-                label: String::new(),
-                id: None,
-                _task: Task::ready(()),
-            });
-            self.refresh_line_history(cx);
+        self.annotations_enabled = !self.annotations_enabled;
+        if self.annotations_enabled {
+            self.start_annotations(window, cx)
+        } else {
+            self.line_history = None
         }
-        cx.notify();
+        self.focus_viewer(window, cx);
+        cx.notify()
     }
-    pub(crate) fn refresh_line_history(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_annotations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.viewer else { return };
+        let composing = editor.update(cx, |e, cx| e.marked_text_range(window, cx).is_some());
+        let observer = cx.observe_in(editor, window, |s, e, w, cx| {
+            let Some(state) = &mut s.line_history else {
+                return;
+            };
+            let marked = e.update(cx, |e, cx| e.marked_text_range(w, cx).is_some());
+            if state.composing != marked || marked {
+                state.composing = marked;
+                s.remap_annotations(cx);
+            }
+        });
+        self.line_history = Some(Annotation {
+            token: Cancel::default(),
+            mapping: Cancel::default(),
+            snapshot: None,
+            rows: Default::default(),
+            error: None,
+            popup: None,
+            composing,
+            pending: false,
+            mapped_text: None,
+            _observer: observer,
+            load: Task::ready(()),
+            remap: Task::ready(()),
+            diff: Task::ready(()),
+            width: 112.,
+        });
+        self.refresh_line_history(false, cx);
+    }
+    pub(crate) fn refresh_line_history(&mut self, reuse: bool, cx: &mut Context<Self>) {
         let Some(state) = &mut self.line_history else {
             return;
         };
-        let Some(editor) = self.viewer.as_ref() else {
-            return;
-        };
-        let row = editor.read(cx).cursor_position().line as usize;
         state.token.cancel();
         state.token = Cancel::default();
-        state.row = row;
-        state.id = None;
-        state.label = t("Loading…").into();
-        cx.notify();
-        let root = self.root.clone();
-        let path = self.path.clone();
-        let stop = state.token.clone();
-        state._task = cx.spawn(async move |this, cx| {
+        let previous = reuse.then(|| state.snapshot.clone()).flatten();
+        if previous.is_none() {
+            state.mapping.cancel();
+            state.error = None;
+            state.rows = Default::default();
+            state.snapshot = None;
+            state.mapped_text = None;
+        }
+        let token = state.token.clone();
+        let (root, path) = (self.root.clone(), self.path.clone());
+        state.load = cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(250))
+                .timer(Duration::from_millis(90))
                 .await;
-            if stop.cancelled() {
-                return;
-            }
-            let Ok(baseline) = this.update(cx, |s, cx| {
-                let baseline = s.editing.as_ref()?.read(cx).saved_baseline(cx);
-                if baseline.is_none() {
-                    s.line_history.as_mut()?.label = t("Unsaved changes").into();
-                    cx.notify();
-                }
-                baseline
-            }) else {
-                return;
-            };
-            let Some(baseline) = baseline else { return };
-            let bytes = baseline.clone();
-            let worker = stop.clone();
+            let worker = token.clone();
             let result = cx
                 .background_spawn(async move {
-                    line_history::lookup(&root, &path, &bytes, row, &worker)
+                    line_history::revalidate(&root, &path, &worker, previous)
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                if stop.cancelled()
-                    || s.viewer
-                        .as_ref()
-                        .is_none_or(|e| e.read(cx).cursor_position().line as usize != row)
-                {
+                if token.cancelled() {
                     return;
                 }
                 let Some(state) = &mut s.line_history else {
                     return;
                 };
-                let saved = s
-                    .editing
-                    .as_ref()
-                    .and_then(|e| e.read(cx).saved_baseline(cx));
-                state.label = if saved.is_none_or(|bytes| !Arc::ptr_eq(&baseline, &bytes)) {
-                    t("Unsaved changes").into()
-                } else {
-                    match result {
-                        Ok(Attribution::Commit {
-                            id,
-                            author,
-                            time,
-                            summary,
-                        }) => {
-                            let date = chrono::DateTime::from_timestamp(time, 0)
-                                .map(|dt| {
-                                    dt.with_timezone(&chrono::Local)
-                                        .format("%Y-%m-%d %H:%M")
-                                        .to_string()
-                                })
-                                .unwrap_or_else(|| time.to_string());
-                            let label =
-                                format!("{author}   {date}   {}   {summary}", &id.hash[..8]);
-                            state.id = Some(id);
-                            label
+                match result {
+                    Ok(map) => {
+                        if state
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|old| Arc::ptr_eq(old, &map))
+                        {
+                            return;
                         }
-                        Ok(Attribution::NoLine) => t("No line to annotate").into(),
-                        Ok(Attribution::OutsideRepository) => t("File is outside Git").into(),
-                        Ok(Attribution::Untracked) => t("Untracked").into(),
-                        Ok(Attribution::Uncommitted) => t("Uncommitted changes").into(),
-                        Ok(Attribution::Changed) => {
-                            t("File or HEAD changed. Reload and try again.").into()
-                        }
-                        Err(e) => format!(
-                            "{}: {}",
-                            t("Git Blame unavailable"),
-                            e.lines()
-                                .next()
-                                .unwrap_or_default()
-                                .chars()
-                                .take(320)
-                                .collect::<String>()
-                        ),
+                        state.rows = Default::default();
+                        state.snapshot = Some(map);
+                        s.remap_annotations(cx);
                     }
-                };
+                    Err(e) => {
+                        state.mapping.cancel();
+                        state.snapshot = None;
+                        state.rows = Default::default();
+                        state.mapped_text = None;
+                        state.error = Some(match e.as_str() {
+                            "Untracked" => t("Untracked").into(),
+                            "Uncommitted changes" => t("Uncommitted changes").into(),
+                            "File is outside Git" => t("File is outside Git").into(),
+                            "Could not read project file" => {
+                                t("Could not read project file").into()
+                            }
+                            "Annotation limit exceeded" => t("Annotation limit exceeded").into(),
+                            _ => format!(
+                                "{}: {}",
+                                t("Git Blame unavailable"),
+                                e.chars().take(240).collect::<String>()
+                            ),
+                        })
+                    }
+                }
                 cx.notify();
             });
         });
+        cx.notify();
     }
-    pub(super) fn line_annotation(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let state = self.line_history.as_ref()?;
-        let palette = crate::ui_theme::palette(cx);
-        let label = div()
-            .id("line-commit")
-            .min_w_0()
-            .truncate()
-            .child(state.label.clone())
-            .when_some(state.id.clone(), |v, id| {
-                v.text_color(rgb(crate::ui_theme::color(cx, 0x6b9bfa, 0x2f65ca)))
-                    .cursor_pointer()
-                    .hover(|v| v.underline())
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if s.dirty(cx) {
-                            s.refresh_line_history(cx);
-                        } else if s.line_history.as_ref().and_then(|a| a.id.as_ref()) == Some(&id) {
-                            cx.emit(ShowLineCommit(id.clone()));
-                        }
-                    }))
+    pub(super) fn remap_annotations(&mut self, cx: &mut Context<Self>) {
+        let (Some(editor), Some(state)) = (&self.viewer, &mut self.line_history) else {
+            return;
+        };
+        let Some(map) = state.snapshot.clone() else {
+            return;
+        };
+        state.mapping.cancel();
+        state.mapping = Cancel::default();
+        state.pending = true;
+        let token = state.mapping.clone();
+        let text = editor.read(cx).text().clone();
+        let row = editor.read(cx).cursor_position().line as usize;
+        let composing = state.composing;
+        state.remap = cx.spawn(async move |this, cx| {
+            let worker = token.clone();
+            let result = cx
+                .background_spawn(async move {
+                    if worker.cancelled() {
+                        return Err(String::new());
+                    }
+                    let mut rows = map.map(&text.to_string(), &worker)?;
+                    if composing && let Some(slot) = rows.get_mut(row) {
+                        *slot = None;
+                    }
+                    let width = rows
+                        .iter()
+                        .flatten()
+                        .map(|r| {
+                            r.author
+                                .chars()
+                                .take(24)
+                                .map(|c| if c.is_ascii() { 7 } else { 13 })
+                                .sum::<usize>()
+                        })
+                        .max()
+                        .unwrap_or(34);
+                    Ok((Arc::new(rows), width, text))
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if token.cancelled() {
+                    return;
+                }
+                let Some(state) = &mut s.line_history else {
+                    return;
+                };
+                state.pending = false;
+                match result {
+                    Ok((rows, width, text)) => {
+                        state.mapped_text = Some(text);
+                        state.rows = rows;
+                        state.width = (78. + width as f32).clamp(112., 238.);
+                        state.error = None;
+                    }
+                    Err(_) => {
+                        state.mapped_text = None;
+                        state.error = Some(t("Annotation limit exceeded").into());
+                        state.rows = Default::default();
+                    }
+                }
+                cx.notify()
             });
-        Some(
-            h_flex()
-                .h(px(28.))
-                .flex_shrink_0()
-                .px_3()
-                .gap_3()
-                .bg(rgb(palette.panel))
-                .text_sm()
-                .text_color(rgb(palette.muted))
-                .child(t("Line {n}").replace("{n}", &(state.row + 1).to_string()))
-                .child(label)
-                .child(div().flex_1())
-                .child(
-                    Button::new("close-line-annotation")
-                        .ghost()
-                        .small()
-                        .icon(Icon::default().path("jb/close_dark.svg").size(px(14.)))
-                        .tooltip(t("Close Annotations"))
-                        .on_click(cx.listener(|s, _, w, cx| s.toggle_line_history(w, cx))),
-                )
-                .into_any_element(),
-        )
+        });
+    }
+    fn show_annotation_diff(
+        &mut self,
+        row: usize,
+        revision: Arc<Revision>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = &mut self.line_history else {
+            return;
+        };
+        let Some(snapshot) = state.snapshot.as_ref() else {
+            return;
+        };
+        let path = snapshot.path.clone();
+        let token = state.token.clone();
+        let id = revision.id.clone();
+        state.diff = cx.spawn(async move |this, cx| {
+            let worker = token.clone();
+            let result = cx
+                .background_spawn(async move { line_history::diff_target(&id, &path, &worker) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if token.cancelled() {
+                    return;
+                }
+                if !s.matches_annotation(row, &revision) {
+                    return;
+                }
+                match result {
+                    Ok(target) => cx.emit(ShowLineDiff(target)),
+                    Err(error) => {
+                        if let Some(state) = &mut s.line_history {
+                            state.error = Some(match error.as_str() {
+                                "File unavailable at the annotated revision" => {
+                                    t("File unavailable at the annotated revision").into()
+                                }
+                                "Revision unavailable" => t("Revision unavailable").into(),
+                                _ => error,
+                            });
+                            cx.notify()
+                        }
+                    }
+                }
+            });
+        });
     }
 }

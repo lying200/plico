@@ -200,13 +200,6 @@ impl Review {
         self.bind_project_roots(cx);
         self.show_long_edges = layout_preferences::load_log_long_edges(&self.repo.path);
         self.show_log_root_names = layout_preferences::load_log_root_names(&self.repo.path);
-        self.log_selection = Default::default();
-        self.loaded_log_selection = None;
-        self.retained_log_selection = None;
-        self.pending_log_details_refresh = false;
-        self.aggregate_chain = None;
-        self.selection_details.clear();
-        self.selection_branches = None;
         self.rebase_diagnostic = None;
         self.update_diagnostic = None;
         self.sequence_diagnostic = None;
@@ -233,10 +226,12 @@ impl Review {
         self.snapshot = None;
         self.log = Default::default();
         self.pending_project_reload = None;
-        self.selected = None;
-        self.selected_file = None;
-        self.pending_preview_file = None;
         self.local = false;
+        // Unlike a refresh, the new project has no selection to keep visible
+        // while its first page loads (or if that read fails).
+        self.log_selection = Default::default();
+        self.load_log_selection(cx);
+        self.details_scroll = ScrollHandle::new();
         self.saved_changes_available = false;
         self.stash_open = false;
         self.stash_view = None;
@@ -247,7 +242,7 @@ impl Review {
         self.comparison = None;
         self.comparison_visible = false;
         self.comparison_preview = None;
-        self.local_preview = None;
+        self.local_preview_requested = false;
         self.local_view = None;
         self.local_visible = false;
         self.project_view = None;

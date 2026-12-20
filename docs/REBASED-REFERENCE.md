@@ -1,5 +1,28 @@
 # Rebased 源码对照入口
 
+## 当前窗口切换项目时的 Log 详情
+
+Windows Rebased 1.1.20（262.10968.SNAPSHOT），150% 独立桌面，两个各有一个提交的干净临时仓库和本地 bare。
+`artifacts/aligned-integration/swapref2/` 是通过 Swing 事件和绘制采集的逻辑像素图。
+选中星河项目的提交（ready-0-0），从顶栏最近项目选 Nova（ready-0-1、confirm-0-1），
+Cancel 保留原详情（same-0-0）。再次选择 This Window，原内容消失（switch-12-0、switch-13-0），
+新 Log 为 0 行时右下只显示 Commit details（after-0-0），随后显示 Initial Nova（end-0-0）。
+
+对照 detachhead/rebased `ce76b45f93425c39f2a211f1174e6679c9ece0aa`，未假定与安装包同版。
+`platform/platform-impl` 的 ReopenProjectAction 传入 projectToClose，ProjectManagerImpl
+在同窗分支用 closeAndDisposeKeepingFrame 关闭旧项目；`platform/vcs-log/impl` 的 VcsLogManager
+在取消时回到 EDT 释放受管 UI。ProjectOpeningTest 的 cancelOnLoadingModules 检查打开取消，不检查详情绘制。
+Plico 复用 Review，原先切换时只重置选择，旧文字与占位重叠（同级 win1/63-switch.png）。
+应在 ui/repository.rs 的 open_repository 通过保存及路径检查后同步清空旧详情和文件，复用
+log_query 的请求代次拒收迟到结果。同项目刷新仍保留可读详情。
+
+同一对仓库 Windows 原生 Plico（150% 中文深色，2100×1500）。在 `artifacts/aligned-integration/`
+比较 winold/07-transfer.png 和 winnew/07-transfer.png，修复后 Nova 读取期间只见占位；
+winnew/04-cancel.png 保留星河项目，13-nova.png 选择新行后只见 Nova。winwsl/06-transition.png、
+11-wsl.png、14-transition.png、16-home.png 验证与 legion-wsl 临时仓库往返。
+同仓 Ctrl+F5 前中后四帧的文件和详情区域相同（winwsl/refresh-region.txt）。
+Plico 复用现有视图，过渡时保留布局。空仓、读取失败、迟到请求及保存失败由桌面测试覆盖。
+
 ## Find 工具窗口与结果标签
 
 实施前续测下文同版 Rebased、同一临时仓库、英文深色 150%，独立桌面

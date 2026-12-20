@@ -201,14 +201,13 @@ mod tests {
     use gpui::{AppContext as _, Render as _, component::Root};
     use std::{path::PathBuf, sync::Arc};
 
-    #[gpui::test]
-    fn clearing_an_empty_filter_does_not_select_an_unrelated_commit(cx: &mut gpui::TestAppContext) {
-        struct Fixture(PathBuf);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+    fn fixture_dir() -> Fixture {
         let fixture = Fixture(std::env::temp_dir().join(format!(
             "plico-log-selection-{}-{}",
             std::process::id(),
@@ -216,6 +215,21 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         )));
         std::fs::create_dir(&fixture.0).unwrap();
+        fixture
+    }
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let mut command = std::process::Command::new("git");
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+        let result = command.current_dir(dir).args(args).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    fn repository() -> Fixture {
+        let fixture = fixture_dir();
         std::fs::write(fixture.0.join("review.txt"), "base\n").unwrap();
         for args in [
             vec!["init", "-q"],
@@ -233,17 +247,67 @@ mod tests {
                 "base",
             ],
         ] {
-            let result = std::process::Command::new("git")
-                .current_dir(&fixture.0)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
+            git(&fixture.0, &args);
         }
+        fixture
+    }
+
+    #[gpui::test]
+    fn switching_project_drops_details_before_new_history_arrives(cx: &mut gpui::TestAppContext) {
+        let original = repository();
+        let empty = fixture_dir();
+        git(&empty.0, &["init", "-q"]);
+        let invalid = fixture_dir();
+        cx.update(gpui::component::init);
+        let mut review = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Review::new(original.0.clone(), 100, None, window, cx));
+            review = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let review = review.unwrap();
+        let assert_clear = |s: &Review| {
+            assert!(s.message.is_empty(), "old project message is still visible");
+            assert!(s.commit_metadata.iter().all(String::is_empty));
+            assert!(s.containing_branches.is_none() && s.base.is_none());
+            assert!(s.files.is_empty() && s.file_rows.is_empty());
+            assert!(s.selected_file.is_none() && s.pending_preview_file.is_none());
+            assert!(s.local_preview.is_none() && s.reword_gate.is_none());
+        };
+        for target in [&empty.0, &invalid.0] {
+            cx.update(|w, cx| {
+                review.update(cx, |s, cx| s.open_repository(original.0.clone(), w, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                review.update(cx, |s, cx| {
+                    s.bottom_preview = true;
+                    let _ = s.render(w, cx);
+                    assert!(s.message.contains("base") && !s.file_rows.is_empty());
+                    assert!(s.local_preview.is_some());
+                    s.open_repository(original.0.join("missing"), w, cx);
+                    assert!(s.message.contains("base") && s.local_preview.is_some());
+                    let (history, reading) = s.log_query.begin_history(true);
+                    let (details, loading) = s.log_query.begin(Kind::Details);
+                    s.open_repository(target.clone(), w, cx);
+                    assert!(s.log_query.history_loading());
+                    assert_clear(s);
+                    assert!(reading.cancelled() && loading.cancelled());
+                    assert!(!s.log_query.finish(details) && !s.log_query.finish(history));
+                    assert!(s.log_query.history_loading());
+                });
+            });
+            cx.run_until_parked();
+            review.read_with(cx, |s, _| {
+                assert_clear(s);
+                assert_eq!(s.error.is_some(), target == &invalid.0, "{:?}", s.error);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn clearing_an_empty_filter_does_not_select_an_unrelated_commit(cx: &mut gpui::TestAppContext) {
+        let fixture = repository();
         cx.update(gpui::component::init);
         let mut review = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -291,9 +355,9 @@ mod tests {
         });
         // New commits move the old row; its content and preview still belong
         // to the original repository/hash, not the former row number.
-        let output = std::process::Command::new("git")
-            .current_dir(&fixture.0)
-            .args([
+        git(
+            &fixture.0,
+            &[
                 "-c",
                 "user.name=Audit",
                 "-c",
@@ -304,10 +368,8 @@ mod tests {
                 "--allow-empty",
                 "-qm",
                 "new tip",
-            ])
-            .output()
-            .unwrap();
-        assert!(output.status.success());
+            ],
+        );
         review.update(cx, |s, cx| s.refresh_impl(false, true, None, cx));
         cx.run_until_parked();
         cx.update(|w, cx| {

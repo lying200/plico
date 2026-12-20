@@ -19,7 +19,9 @@ use std::{
 pub mod exclusions;
 mod humps;
 mod names;
+mod options;
 pub use names::{FileMatch, NAME_LIMIT};
+pub use options::{INVALID_DIRECTORY, INVALID_MASK, INVALID_REGEX, Options};
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
@@ -102,6 +104,7 @@ enum Scope<'a> {
 enum Target {
     Text(Regex),
     Files(names::Matcher),
+    Count(exclusions::Counter),
 }
 
 fn validate_line(text: &str) -> Result<(), String> {
@@ -144,6 +147,27 @@ fn scan(
     cancel: &Cancel,
     visit: impl Fn(&Path),
 ) -> Result<Results, String> {
+    scan_with(root, query, &Options::default(), scope, cancel, visit)
+}
+
+pub fn search_with(
+    root: &Path,
+    query: &str,
+    exclude: &str,
+    options: &Options,
+    cancel: &Cancel,
+) -> Result<Results, String> {
+    scan_with(root, query, options, Scope::Text(exclude), cancel, |_| {})
+}
+
+fn scan_with(
+    root: &Path,
+    query: &str,
+    options: &Options,
+    scope: Scope<'_>,
+    cancel: &Cancel,
+    visit: impl Fn(&Path),
+) -> Result<Results, String> {
     let exclude = match scope {
         Scope::Text(s) => s,
         Scope::Files(_) => "",
@@ -154,24 +178,10 @@ fn scan(
     }
     validate_line(query)?;
     validate_line(exclude)?;
-    let _slot = loop {
-        match SCANNER.try_lock() {
-            Ok(lock) => break lock,
-            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
-            Err(_) => {
-                check(cancel)?;
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-    };
+    let _slot = scanner_slot(cancel)?;
     check(cancel)?;
     let target = match scope {
-        Scope::Text(_) => Target::Text(
-            RegexBuilder::new(&regex::escape(query))
-                .case_insensitive(true)
-                .build()
-                .map_err(|e| e.to_string())?,
-        ),
+        Scope::Text(_) => Target::Text(options.expression(query)?),
         Scope::Files(active) => {
             let Some(mut names) = names::Matcher::new(query) else {
                 return Ok(Results::default());
@@ -185,85 +195,141 @@ fn scan(
             Target::Files(names)
         }
     };
-    let project = exclusions::load(root)?;
-    let (exclude, _masks) = patterns(root, &project, exclude)?;
+    let selected = exclusions::Scopes::active(root, matches!(scope, Scope::Files(_)))?;
+    if selected
+        .as_ref()
+        .is_some_and(|p| !p.may_include_dir(Path::new("")))
+    {
+        return Ok(Results::default());
+    }
+    let (exclude, _masks) = patterns(root, "", exclude)?;
     #[cfg(windows)]
     {
         if let Some((distro, path)) = crate::git::wsl_location(root) {
-            return wsl::search(&distro, &path, query, &_masks, cancel, target);
+            let mut masks = _masks;
+            if let Some(pattern) = &selected {
+                pattern.prune_masks(&mut masks);
+            }
+            return wsl::search(
+                &distro, &path, query, options, &masks, cancel, target, selected,
+            );
         }
-        let unc = root
-            .to_string_lossy()
-            .replace('/', "\\")
-            .to_ascii_lowercase();
-        let server = unc
-            .strip_prefix(r"\\?\unc\")
-            .or_else(|| unc.strip_prefix(r"\\"))
-            .and_then(|tail| tail.split('\\').next());
-        if matches!(server, Some("wsl.localhost" | "wsl$")) {
-            return Err(WSL_PATH.into());
-        }
+        reject_invalid_wsl(root)?;
     }
     let mut scan = Scan {
+        options,
         root,
         cancel,
         target,
         exclude,
+        selected,
         rules: vec![],
         results: Results::default(),
         visit,
     };
-    let meta = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
-    if linked(&meta) || !meta.is_dir() {
-        return Err("Invalid search root".into());
-    }
-    // A linked worktree can have a .git pointer file. Never follow it or a linked info directory.
-    if [root.join(".git"), root.join(".git/info")]
-        .iter()
-        .all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !linked(&m)))
-    {
-        scan.add_rules(root, &root.join(".git/info/exclude"))?;
-    }
-    scan.walk(root, 0)?;
-    check(cancel)?;
+    scan.start()?;
     if let Target::Files(names) = scan.target {
         return Ok(names.finish(scan.results.skipped));
     }
     Ok(scan.results)
 }
 
+fn scanner_slot(cancel: &Cancel) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    loop {
+        check(cancel)?;
+        match SCANNER.try_lock() {
+            Ok(lock) => return Ok(lock),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn reject_invalid_wsl(root: &Path) -> Result<(), String> {
+    let unc = root
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    let server = unc
+        .strip_prefix(r"\\?\unc\")
+        .or_else(|| unc.strip_prefix(r"\\"))
+        .and_then(|tail| tail.split('\\').next());
+    if matches!(server, Some("wsl.localhost" | "wsl$")) {
+        return Err(WSL_PATH.into());
+    }
+    Ok(())
+}
+
+impl<F: Fn(&Path)> Scan<'_, F> {
+    fn start(&mut self) -> Result<(), String> {
+        let root = self.root;
+        let meta = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
+        if linked(&meta) || !meta.is_dir() {
+            return Err("Invalid search root".into());
+        }
+        // A linked worktree can have a .git pointer file. Never follow it or a linked info directory.
+        if [root.join(".git"), root.join(".git/info")]
+            .iter()
+            .all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !linked(&m)))
+        {
+            self.add_rules(root, &root.join(".git/info/exclude"))?;
+        }
+        self.walk(root, 0)?;
+        check(self.cancel)
+    }
+}
+
 struct Scan<'a, F> {
+    options: &'a Options,
     root: &'a Path,
     cancel: &'a Cancel,
     target: Target,
     exclude: Override,
+    selected: Option<exclusions::Pattern>,
     rules: Vec<Gitignore>,
     results: Results,
     visit: F,
 }
+fn read_rules(file: &Path) -> Result<Option<String>, String> {
+    match fs::symlink_metadata(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if linked(&meta) || !meta.is_file() => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+        _ => {}
+    }
+    let mut text = String::new();
+    fs::File::open(file)
+        .and_then(|f| f.take(RULE_BYTES as u64 + 1).read_to_string(&mut text))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    if text.len() > RULE_BYTES {
+        return Err(format!("Ignore file too large: {}", file.display()));
+    }
+    Ok(Some(text))
+}
+fn compile_rules(dir: &Path, text: &str, cancel: &Cancel) -> Result<Gitignore, String> {
+    let mut rules = GitignoreBuilder::new(dir);
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        check(cancel)?;
+        rules
+            .add_line(None, line)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    rules.build().map_err(|e| e.to_string())
+}
+fn ignored(rules: &[Gitignore], path: &Path, folder: bool) -> bool {
+    rules
+        .iter()
+        .rev()
+        .map(|r| r.matched(path, folder))
+        .find(|m| !m.is_none())
+        .is_some_and(|m| m.is_ignore())
+}
 impl<F: Fn(&Path)> Scan<'_, F> {
     fn add_rules(&mut self, dir: &Path, file: &Path) -> Result<(), String> {
-        match fs::symlink_metadata(file) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Ok(meta) if linked(&meta) || !meta.is_file() => return Ok(()),
-            Err(e) => return Err(e.to_string()),
-            _ => {}
+        if let Some(text) = read_rules(file)? {
+            self.rules.push(compile_rules(dir, &text, self.cancel)?);
         }
-        let mut text = String::new();
-        fs::File::open(file)
-            .and_then(|f| f.take(RULE_BYTES as u64 + 1).read_to_string(&mut text))
-            .map_err(|e| format!("{}: {e}", file.display()))?;
-        if text.len() > RULE_BYTES {
-            return Err(format!("Ignore file too large: {}", file.display()));
-        }
-        let mut rules = GitignoreBuilder::new(dir);
-        for line in text.trim_start_matches('\u{feff}').lines() {
-            check(self.cancel)?;
-            rules
-                .add_line(None, line)
-                .map_err(|e| format!("{}: {e}", file.display()))?;
-        }
-        self.rules.push(rules.build().map_err(|e| e.to_string())?);
         Ok(())
     }
     fn walk(&mut self, dir: &Path, depth: usize) -> Result<(), String> {
@@ -281,6 +347,12 @@ impl<F: Fn(&Path)> Scan<'_, F> {
         self.add_rules(dir, &dir.join(".gitignore"))?;
         for entry in entries {
             check(self.cancel)?;
+            if let Target::Count(count) = &self.target
+                && count.limited()
+            {
+                self.results.truncated = true;
+                break;
+            }
             let Ok(entry) = entry else {
                 self.results.skipped += 1;
                 continue;
@@ -297,16 +369,23 @@ impl<F: Fn(&Path)> Scan<'_, F> {
                 continue;
             };
             let folder = meta.is_dir();
+            let relative = path.strip_prefix(self.root).unwrap();
+            if (folder && !self.options.descend(relative))
+                || (!folder && !self.options.accepts(relative))
+            {
+                continue;
+            }
             if linked(&meta)
                 || (folder && name.eq_ignore_ascii_case("node_modules"))
                 || self.exclude.matched(&path, folder).is_ignore()
-                || self
-                    .rules
-                    .iter()
-                    .rev()
-                    .map(|r| r.matched(&path, folder))
-                    .find(|m| !m.is_none())
-                    .is_some_and(|m| m.is_ignore())
+                || ignored(&self.rules, &path, folder)
+                || self.selected.as_ref().is_some_and(|scope| {
+                    if folder {
+                        !scope.may_include_dir(relative)
+                    } else {
+                        !scope.matches(relative)
+                    }
+                })
             {
                 continue;
             }
@@ -332,6 +411,10 @@ impl<F: Fn(&Path)> Scan<'_, F> {
     fn file(&mut self, path: &Path) -> io::Result<()> {
         let relative = path.strip_prefix(self.root).unwrap();
         let pattern = match &mut self.target {
+            Target::Count(count) => {
+                count.visit(relative);
+                return Ok(());
+            }
             Target::Files(names) => {
                 names.consider(relative);
                 return Ok(());

@@ -9,17 +9,26 @@ import subprocess
 import sys
 import time
 
-root, query, masks, limit, width, rows, depth, lines, columns, byte_limit, count_limit, names_only = json.loads(sys.stdin.buffer.readline())
-os.chdir(root)
-pattern = re.compile(re.escape(query), re.IGNORECASE)
+root, query, flags, masks, limit, width, rows, depth, lines, columns, byte_limit, count_limit, names_only, filtered = json.loads(sys.stdin.buffer.readline())
+root_fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+os.fchdir(root_fd)
+os.close(root_fd)
+case, words, regex = flags
+expression = query if regex else re.escape(query)
+if words:
+    expression = r"\b(?:" + expression + r")\b"
+pattern = re.compile(expression, 0 if case else re.IGNORECASE)
 cmd = ["rg", "--no-config", "--files", "--hidden", "--null", "--no-follow",
        "--threads=1", "--no-ignore-parent", "--no-ignore-dot", "--max-depth", str(depth)]
 for mask in masks:
-    cmd.extend(["--glob", mask])
+    # The two built-in pruned names are ASCII case-insensitive on Windows.
+    cmd.extend(["--iglob" if mask in ("!.git", "!node_modules/") else "--glob", mask])
 cmd.append(".")
 skipped = 0
 hits = []
-deadline = time.monotonic() + 30
+counting = names_only == "count"
+counted = 0
+deadline = time.monotonic() + (8 if counting else 30)
 
 
 def context(text, begin, end):
@@ -58,9 +67,24 @@ def paths(pipe):
     raise TimeoutError()
 
 
+def candidates(pipe):
+    names = paths(pipe)
+    if not filtered:
+        yield from names
+        return
+    while batch := list(itertools.islice(names, 512)):
+        block = b"\0".join(path.removeprefix(b"./") for path in batch)
+        sys.stdout.buffer.write(len(block).to_bytes(4, "little") + block)
+        sys.stdout.buffer.flush()
+        answers = sys.stdin.buffer.read(len(batch))
+        if len(answers) != len(batch):
+            raise SystemExit(1)
+        yield from itertools.compress(batch, answers)
+
+
 with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
     try:
-        for raw in paths(proc.stdout):
+        for raw in candidates(proc.stdout):
             try:
                 path = raw.decode("utf-8")
                 if path.startswith("./"):
@@ -74,6 +98,11 @@ with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as 
                 if not stat.S_ISREG(meta.st_mode) or meta.st_size > limit:
                     continue
                 if names_only:
+                    if counting:
+                        if counted >= 250_000:
+                            skipped += 1
+                            break
+                        counted += 1
                     sys.stdout.buffer.write(path.encode("utf-8") + b"\0")
                     continue
                 with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
@@ -89,21 +118,36 @@ with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as 
             offset = 0
             line = 0
             while offset < len(text):
-                match = pattern.search(text, offset)
-                if not match:
-                    break
-                line += text.count("\n", offset, match.start())
-                begin = text.rfind("\n", offset, match.start()) + 1
-                end = text.find("\n", match.end())
-                if end < 0:
-                    end = len(text)
-                start = max(offset, begin, match.start() - 40)
+                # Regex anchors must be relative to a line, like the host scanner.
+                if regex:
+                    begin = offset
+                    end = text.find("\n", begin)
+                    if end < 0:
+                        end = len(text)
+                    matches = pattern.finditer(text[begin:end].rstrip("\r"))
+                    match = next(matches, None)
+                    if not match:
+                        offset = end + 1
+                        line += 1
+                        continue
+                    first, last = begin + match.start(), begin + match.end()
+                else:
+                    match = pattern.search(text, offset)
+                    if not match:
+                        break
+                    first, last = match.span()
+                    line += text.count("\n", offset, first)
+                    begin = text.rfind("\n", offset, first) + 1
+                    end = text.find("\n", last)
+                    if end < 0:
+                        end = len(text)
+                    matches = pattern.finditer(text, last, end)
+                start = max(begin, first - 40)
                 snippet = text[start:min(start + width, end)].rstrip("\r")
-                above, preview = context(text, max(offset, begin), end)
-                rest = pattern.finditer(text, match.end(), end)
-                count = 1 + sum(1 for _ in itertools.islice(rest, count_limit))
-                hits.append([path, line, snippet, match.start() - start,
-                             min(match.end() - start, len(snippet)), count, line - above, preview])
+                above, preview = context(text, begin, end)
+                count = 1 + sum(1 for _ in itertools.islice(matches, count_limit))
+                hits.append([path, line, snippet, first - start,
+                             min(last - start, len(snippet)), count, line - above, preview])
                 if len(hits) > rows:
                     break
                 offset = end + 1
@@ -113,9 +157,15 @@ with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as 
         else:
             if proc.wait() not in (0, 1):
                 skipped += 1
+    except TimeoutError:
+        if not counting:
+            raise
+        skipped += 1
     finally:
         if proc.poll() is None:
             proc.kill()
+if filtered:
+    sys.stdout.buffer.write(bytes(4))
 if names_only:
     sys.stdout.buffer.write(b"\0" + str(skipped).encode("ascii"))
 else:

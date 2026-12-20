@@ -7,14 +7,15 @@ use std::{
     time::Instant,
 };
 
-pub(super) fn search(
+pub(super) fn run_request<T: Send + 'static>(
     distro: &str,
-    path: &str,
-    query: &str,
-    masks: &[String],
+    script: &str,
+    input: String,
     cancel: &Cancel,
-    target: Target,
-) -> Result<Results, String> {
+    read: impl FnOnce(std::process::ChildStdin, std::process::ChildStdout) -> Result<T, String>
+    + Send
+    + 'static,
+) -> Result<T, String> {
     let system =
         PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?).join("System32");
     let mut command = Command::new(system.join("wsl.exe"));
@@ -36,40 +37,17 @@ pub(super) fn search(
             "-B",
             "-S",
             "-c",
-            include_str!("scan.py"),
+            script,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut process = ProcessTree::spawn(&mut command).map_err(|e| e.to_string())?;
-    let input = serde_json::to_string(&(
-        path,
-        query,
-        masks,
-        FILE_LIMIT,
-        WIDTH,
-        ROWS,
-        DEPTH,
-        CONTEXT_LINES,
-        CONTEXT_WIDTH,
-        CONTEXT_BYTES,
-        COUNT_LIMIT,
-        matches!(target, Target::Files(_)),
-    ))
-    .map_err(|e| e.to_string())?;
     let mut writer = process.child.stdin.take().unwrap();
     let reader = process.child.stdout.take().unwrap();
-    let worker = std::thread::spawn(move || -> Result<Results, String> {
+    let worker = std::thread::spawn(move || {
         writeln!(writer, "{input}").map_err(|e| e.to_string())?;
-        if let Target::Files(matcher) = target {
-            return read_names(BufReader::new(reader), matcher);
-        }
-        let mut bytes = Vec::new();
-        reader
-            .take(8 * 1024 * 1024)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        decode(&bytes)
+        read(writer, reader)
     });
     let start = Instant::now();
     let status = loop {
@@ -90,6 +68,96 @@ pub(super) fn search(
     worker.join().map_err(|_| "WSL reader failed")?
 }
 
+pub(super) fn search(
+    distro: &str,
+    path: &str,
+    query: &str,
+    options: &Options,
+    masks: &[String],
+    cancel: &Cancel,
+    target: Target,
+    scope: Option<exclusions::Pattern>,
+) -> Result<Results, String> {
+    let filtered = !matches!(target, Target::Files(_)) && (options.filtered() || scope.is_some());
+    let input = serde_json::to_string(&(
+        path,
+        query,
+        (options.case_sensitive, options.words, options.regex),
+        masks,
+        FILE_LIMIT,
+        WIDTH,
+        ROWS,
+        DEPTH,
+        CONTEXT_LINES,
+        CONTEXT_WIDTH,
+        CONTEXT_BYTES,
+        COUNT_LIMIT,
+        matches!(target, Target::Files(_)),
+        filtered,
+    ))
+    .map_err(|e| e.to_string())?;
+    let options = options.clone();
+    let token = cancel.clone();
+    run_request(
+        distro,
+        include_str!("scan.py"),
+        input,
+        cancel,
+        move |mut writer, mut reader| {
+            let accepts = |path: &Path| {
+                options.accepts(path) && scope.as_ref().is_none_or(|s| s.matches(path))
+            };
+            if let Target::Files(matcher) = target {
+                return read_names(BufReader::new(reader), matcher, accepts);
+            }
+            if filtered {
+                filter_batches(&mut reader, &mut writer, accepts, &token)
+                    .map_err(|e| e.to_string())?;
+            }
+            let mut bytes = Vec::new();
+            reader
+                .take(8 * 1024 * 1024)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())?;
+            decode(&bytes)
+        },
+    )
+}
+
+// One bounded round trip per 512 paths, only for filtered text searches.
+// Linux opens files after receiving decisions from the same matcher as Windows.
+fn filter_batches(
+    mut input: impl Read,
+    mut out: impl Write,
+    accepts: impl Fn(&Path) -> bool,
+    cancel: &Cancel,
+) -> io::Result<()> {
+    let mut block = Vec::new();
+    loop {
+        let mut len = [0; 4];
+        input.read_exact(&mut len)?;
+        let n = u32::from_le_bytes(len) as usize;
+        if n == 0 {
+            return Ok(());
+        }
+        if n > 512 * 4097 {
+            return Err(io::Error::other(WSL_FAILED));
+        }
+        block.resize(n, 0);
+        input.read_exact(&mut block)?;
+        let mut answers = Vec::with_capacity(512);
+        for raw in block.split(|b| *b == 0) {
+            if answers.len() == 512 || cancel.cancelled() {
+                return Err(io::Error::other(WSL_FAILED));
+            }
+            let ok =
+                std::str::from_utf8(raw).is_ok_and(|s| !invalid_path(s) && accepts(Path::new(s)));
+            answers.push(u8::from(ok));
+        }
+        out.write_all(&answers)?;
+    }
+}
+
 fn invalid_path(name: &str) -> bool {
     name.contains(['\\', ':', '\0'])
         || name
@@ -99,7 +167,23 @@ fn invalid_path(name: &str) -> bool {
 
 // Linux enumerates and stats locally. Read NUL-delimited names in batches without
 // storing a full directory listing. A final empty record precedes the skip count.
-fn read_names(mut pipe: impl BufRead, mut matcher: names::Matcher) -> Result<Results, String> {
+fn read_names(
+    pipe: impl BufRead,
+    mut matcher: names::Matcher,
+    accepts: impl Fn(&Path) -> bool,
+) -> Result<Results, String> {
+    let skipped = visit_names(pipe, |path| {
+        if accepts(path) {
+            matcher.consider(path)
+        }
+    })?;
+    Ok(matcher.finish(skipped))
+}
+
+pub(super) fn visit_names(
+    mut pipe: impl BufRead,
+    mut visit: impl FnMut(&Path),
+) -> Result<usize, String> {
     let mut row = Vec::new();
     loop {
         row.clear();
@@ -117,13 +201,13 @@ fn read_names(mut pipe: impl BufRead, mut matcher: names::Matcher) -> Result<Res
         if invalid_path(name) {
             return Err(WSL_FAILED.into());
         }
-        matcher.consider(Path::new(name));
+        visit(Path::new(name));
     }
     let mut count = String::new();
     pipe.take(32)
         .read_to_string(&mut count)
         .map_err(|e| e.to_string())?;
-    Ok(matcher.finish(count.trim().parse().map_err(|_| WSL_FAILED)?))
+    count.trim().parse().map_err(|_| WSL_FAILED.into())
 }
 type Row = (
     String,
@@ -180,8 +264,29 @@ fn decode(output: &[u8]) -> Result<Results, String> {
 mod tests {
     use super::*;
     #[test]
+    fn batches_filter_names_before_read_and_fail_closed() {
+        let names = "中文 目录/a.txt\0../outside\0src/b.rs".as_bytes();
+        let frame = [&(names.len() as u32).to_le_bytes()[..], names, &[0; 4]].concat();
+        let mut out = Vec::new();
+        let cancel = Cancel::default();
+        filter_batches(
+            &frame[..],
+            &mut out,
+            |p| p.ends_with("a.txt") || p.ends_with("outside"),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(out, [1, 0, 0]);
+        for bad in [&frame[..6], &[255u8; 4][..]] {
+            assert!(filter_batches(bad, Vec::new(), |_| true, &cancel).is_err());
+        }
+        cancel.cancel();
+        assert!(filter_batches(&frame[..], Vec::new(), |_| true, &cancel).is_err());
+    }
+    #[test]
     fn name_stream_rejects_unsafe_or_incomplete_responses() {
-        let read = |bytes: &[u8]| read_names(bytes, names::Matcher::new("demo:2").unwrap());
+        let read =
+            |bytes: &[u8]| read_names(bytes, names::Matcher::new("demo:2").unwrap(), |_| true);
         let found = read("中文/demo.rs\0src/demo\0\x002".as_bytes()).unwrap();
         assert_eq!(found.skipped, 2);
         assert_eq!(found.line, Some(1));

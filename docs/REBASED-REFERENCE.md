@@ -1,5 +1,35 @@
 # Rebased 源码对照入口
 
+## Find 工具窗口与结果标签
+
+实施前续测下文同版 Rebased、同一临时仓库、英文深色 150%，独立桌面
+PlicoTest6a63cbf32d264d979d48ac5ab82e62db、PlicoTest4be5df5373c44972897e5784189b4b39。
+`artifacts/search/real/` 下 findEntry → findStart → findFirst，底栏左勾选右按钮，
+点击或 Swing 队列 Ctrl+Enter（keyOpen → keyResults）聚焦下方 Find 结果树，2100×1500
+窗口中高约 490px，标题约 46px，左栏 48px，两栏近等宽，树行高 33px。findReuse 默认
+替换当前项，findChecked → findNew 另开标签，findOnly 单项仍展示，findAfterZero
+空结果提示不改旧标签。findOpen 双击跳行，findBack 点左侧栏隐藏、findRestored 再点恢复，
+findOther 切标签，findActionClose → findLastTab → findNoTabs 用 CloseContent 逐个关闭。
+keyPreview、keyCollapse、keyExpand、keyNext 验证预览开关、折叠、展开、下一项打开源码。
+隔离配置下系统跳转列表报错与查找无关。未验实体按键或标签关闭按钮的鼠标热区。
+
+同一 ce76b45f 的 FindPopupPanel.doOK、FindInProjectManager、FindInProjectUtil.setupViewPresentation
+→ UsageViewManagerImpl → UsageViewContentManagerImpl.addContent 选中可复用标签原位替换；
+UsageViewImpl 绑定双击和 Enter，UsageViewManagerTest、UsageViewTreeTest 和 UsageViewTest
+覆盖目录范围、树分层和释放文档。本地映射到 ui/worktree_search/find_window，复用
+底部可调面板和 navigate_project_file，保留有界命中快照，不持有文档。基于
+visual-compact4/error 和前述 ScopeEditorPanel 实测，将语法诊断本地化并保留偏移。
+
+实测同仓库原生 Plico 英文深色 150%（2101×1500），`artifacts/search/visual-find2/`
+中 results → first 为 Ctrl+Enter，reuse 为按钮复用，checked-crop → new-crop 另开标签，
+hidden → shown 是 Esc 隐藏后点左栏恢复。src → open 为键盘选择、Enter 打开，item2 →
+opened2 → back2 → fwd2 为单击预览、双击、源码后退/前进。zero 无匹配只通知，last
+为 Ctrl+F4 关闭一个。visual-zhFind/error、first、returned 是中文浅色 1154×766，
+范围报错已含位置，第一次命中可见；visual-findWsl/opened 是 WSL 同路径跳行。
+GPUI 按键与鼠标事件派发，未测物理按键。结果标签最多 4 个，每页沿用 500 行上限，
+按目录组而非 IDE 模块分类，补文件名区分同目录命中，保留缩略上下文。未做固定标签、
+IDE 高级分组与独立预览编辑；提示位置、工具栏密度和字体仍有差异。
+
 ## 全文搜索文件掩码、命中与焦点
 
 实施前在下节同一隔离 Windows 会话复测，`artifacts/search/real/`。入口 entry →
@@ -16,7 +46,7 @@ FindPopupSearchStateTest（同一行只占一个结果，避免空转）、FindI
 FindInProjectUtil.createFileMaskCondition → PatternUtil.convertToRegex，按文件名忽略
 ASCII 大小写，正向并集减 ! 反向并集，* 和 ? 为通配。映射到 worktree_search 和
 ui/worktree_search。刻意保留导航后的视口记忆；历史限当前项目会话。仅工作树内目录，
-不接 IDE 模块、索引、上下文语法或独立 Find 工具窗口，保留打开所选文件的真实操作。
+不接 IDE 模块、索引或上下文语法；独立 Find 工具窗口见上节。
 首轮 visual-rp1/results 对比 real/results，文字按钮字重过大，换用同 commit 的
 platform/icons/src/expui/inline 下 matchCase、exactWords、regex 和 general/filter；
 FindPopupHeader 控制位置，过滤入口打开 Plico 原有临时排除，不模拟 IDE 语言过滤。
@@ -49,9 +79,9 @@ FilePatternPackageSet、FilePackageSetParserExtension、PatternRegexpConvertorTe
 再排除文件为 53/55；applied → cancel → persist → active 只保留 lib。visual-rp1
 另验 mix、invalid、dir、removed、restored，最后一项删除后返回 All Places。
 visual-compact4/results、editor、error（中文浅色 1154×766）重启选中已存范围、
-按钮和图例可见，语法错误仍有英文。visual-rw1 的 exclude、files、selected-crop、
+按钮和图例可见，首轮语法错误为英文。visual-rw1 的 exclude、files、selected-crop、
 reopen-crop 为 legion-wsl 共用定义、独立选择。目录颜色、字体、图标位置仍有差异，
-未测物理按键和滚轮。当前底部操作仍打开编辑器，下阶段按独立结果窗口复核。
+未测物理按键和滚轮。底部后续对照见上节。
 
 ## 项目原生窗口标题（2026-12-19）
 

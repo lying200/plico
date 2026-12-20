@@ -137,6 +137,7 @@ pub struct Review {
     shift_taps: quick_file::Taps,
     search_panel: Option<WeakEntity<worktree_search::Panel>>,
     search_memory: Option<worktree_search::Memory>,
+    find_window: worktree_search::FindWindow,
     reword_gate: Option<Entity<reword::Gate>>,
     updates: auto_refresh::AutoRefresh,
     startup_report: Option<Arc<crate::startup_report::Probe>>,
@@ -471,6 +472,7 @@ impl Review {
             shift_taps: Default::default(),
             search_panel: None,
             search_memory: None,
+            find_window: Default::default(),
             settings_session: 0,
             settings_draft: None,
             message: String::new(),
@@ -1047,6 +1049,9 @@ impl Render for Review {
                             ))
                             .into_any_element()
                     }))))))
+                    .when(self.find_window.visible, |layout| layout.child(resizable_panel().flex_none().size(px((_window.viewport_size().height.as_f32() * 0.33).max(140.))).size_range(px(120.)..px(1400.)).child(
+                        div().size_full().pt(px(6.)).child(self.find_results(cx))
+                    )))
                     .when(self.worktrees_visible, |layout| layout.child(resizable_panel().flex_none().size(px(280.)).size_range(px(100.)..px(1400.)).child(
                         div().size_full().pt(px(6.)).children(self.worktrees.clone())
                     ))))),

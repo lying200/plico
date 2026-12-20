@@ -146,6 +146,21 @@ impl Review {
             .gap(px(4.))
             .children(children)
             .child(div().flex_1())
+            .when(self.find_window.available(), |rail| {
+                rail.child(
+                    Button::new("find-tool-window")
+                        .ghost()
+                        .selected(self.find_window.visible)
+                        .when(self.find_window.visible, |b| b.bg(rgb(0x3574f0)))
+                        .size(px(32.))
+                        .flex_shrink_0()
+                        .icon_size(px(20.))
+                        .icon(jb_icon("search_dark.svg"))
+                        .tooltip(t("Find"))
+                        .accessibility_label(t("Find"))
+                        .on_click(cx.listener(|s, _, w, cx| s.toggle_find_window(w, cx))),
+                )
+            })
             .child(
                 Button::new("git-tool-window")
                     .ghost()

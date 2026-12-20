@@ -191,6 +191,7 @@ impl Review {
         self.details_cache.clear();
         self.close_worktree_search(window, cx);
         self.search_memory = None;
+        self.find_window = Default::default();
         self.shift_taps = Default::default();
         self.review_history = Default::default();
         self.repo = Repository::new(path);

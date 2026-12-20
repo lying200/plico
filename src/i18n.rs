@@ -78,6 +78,34 @@ pub fn is_chinese() -> bool {
 pub fn t(english: &'static str) -> &'static str {
     translate(english, CHINESE.load(Ordering::Relaxed) != 0)
 }
+pub fn scope_error(error: &str) -> String {
+    translate_scope_error(error, is_chinese())
+}
+
+fn translate_scope_error(error: &str, chinese: bool) -> String {
+    if !chinese {
+        return error.into();
+    }
+    if let Some(offset) = error.strip_prefix("Unknown scope type at position ")
+        && let Ok(position) = offset.parse::<usize>()
+    {
+        return format!("位置 {position} 的范围类型未知");
+    }
+    match error {
+        "Scope pattern must fit on one line (4096 bytes)" => "范围模式限单行，最多 4096 字节",
+        "Unsupported scope path" => "不支持此范围路径",
+        "Scope pattern is too complex" => "范围模式过于复杂",
+        "Unknown project in scope" => "范围内的项目未知",
+        "Too many scopes (maximum 64)" => "最多可创建 64 个范围",
+        "Invalid scope name" => "无效的范围名称",
+        "Scope name already exists" => "范围名称已存在",
+        "Unknown scope" => "未知范围",
+        "Scope settings exceed 64 KiB" => "范围设置超过 64 KiB",
+        _ => error,
+    }
+    .into()
+}
+
 fn translate(english: &'static str, chinese: bool) -> &'static str {
     if !chinese {
         return if english == "Remote name" {
@@ -121,6 +149,16 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Enter a directory in this project" => "请输入当前项目内的目录",
         "Invalid or unsupported regular expression" => "正则表达式无效或不受支持",
         "Find in Files" => "在文件中查找",
+        "Find" => "查找",
+        "Open results in new tab" => "在新标签页中打开结果",
+        "Open in Find Window" => "在查找窗口中打开",
+        "Close a Find tab first (maximum 4)" => "请先关闭一个查找标签页（最多 4 个）",
+        "Targets" => "目标",
+        "Unclassified" => "未分类",
+        "Select item to preview" => "选择要预览的项目",
+        "Previous Occurrence" => "上一个匹配项",
+        "Next Occurrence" => "下一个匹配项",
+        "Hide Find Window" => "隐藏查找窗口",
         "Files" => "文件",
         "Project Files" => "项目文件",
         "Top files" => "仅显示前",
@@ -1457,6 +1495,13 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scope_error_preserves_positions_and_external_diagnostics() {
+        let error = "Unknown scope type at position 12";
+        assert_eq!(translate_scope_error(error, true), "位置 12 的范围类型未知");
+        assert_eq!(translate_scope_error(error, false), error);
+        assert_eq!(translate_scope_error("os error 5", true), "os error 5");
+    }
     #[test]
     fn preferences_override_system_and_unknown_values_follow_system() {
         for id in [0x0404, 0x0804, 0x0c04, 0x1004, 0x1404] {

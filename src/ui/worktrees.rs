@@ -423,6 +423,7 @@ impl Review {
         if self.welcome {
             return;
         }
+        self.find_window.visible = false;
         self.worktrees_visible = true;
         if self.worktrees.is_some() {
             self.reload_worktrees(cx);

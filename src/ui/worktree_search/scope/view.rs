@@ -220,7 +220,7 @@ impl Editor {
             .or(self.tree.message.as_ref())
             .or_else(|| self.tree.count.as_ref()?.as_ref().err());
         let status = if let Some(error) = error {
-            error.clone()
+            i18n::scope_error(error)
         } else if self.tree.count.is_none() {
             if i18n::is_chinese() {
                 "计数中…"
@@ -317,7 +317,9 @@ impl Render for Editor {
                             .min_w_0()
                             .truncate()
                             .text_color(rgb(p.error))
-                            .when(self.current.is_none(), |v| v.children(self.error.clone())),
+                            .when(self.current.is_none(), |v| {
+                                v.children(self.error.as_deref().map(i18n::scope_error))
+                            }),
                     )
                     .child(
                         action("scope-ok", "OK")

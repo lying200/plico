@@ -2,6 +2,8 @@ use super::*;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
 use plico::worktree_search::{self as scanner, Hit, Results};
 mod controls;
+mod find_window;
+pub(super) use find_window::FindWindow;
 mod file_list;
 mod scope;
 use controls::{Filters, RangeMode};
@@ -10,6 +12,7 @@ use scanner::exclusions::Scopes;
 const HIT_HEIGHT: f32 = 22.;
 
 // Only the last navigation in this repository session. Never retain snippets or editor state.
+#[derive(Clone)]
 pub(super) struct Memory {
     query: SharedString,
     exclude: SharedString,
@@ -59,6 +62,8 @@ pub(super) struct Panel {
     token: Cancel,
     task: Task<()>,
     loading: bool,
+    send_pending: bool,
+    new_tab: bool,
     error: Option<String>,
     results: Results,
     selected: usize,
@@ -77,6 +82,7 @@ impl Panel {
     fn stop(&mut self) {
         self.token.cancel();
         self.task = Task::ready(());
+        self.send_pending = false;
     }
     fn update_query(&mut self, cx: &mut Context<Self>) {
         self.stop();
@@ -186,32 +192,35 @@ impl Panel {
             if !self.files_only
                 && let Some(line) = line
             {
-                let offset = self.scroll.0.borrow().base_handle.offset().y.as_f32();
-                let mask = self.mask.read(cx).value();
-                let mut masks = self.masks.clone();
-                if self.filters.mask {
-                    masks.retain(|m| m != &mask);
-                    masks.insert(0, mask.clone());
-                    masks.truncate(12);
-                }
-                s.search_memory = Some(Memory {
-                    query: self.query.read(cx).value(),
-                    exclude: self.exclude.read(cx).value(),
-                    filters: self.filters,
-                    mask,
-                    masks,
-                    directory: self.directory.read(cx).value(),
-                    in_directory: self.mode == RangeMode::Directory,
-                    position: Position {
-                        path: path.clone(),
-                        line,
-                        index,
-                        offset_in_view: index as f32 * HIT_HEIGHT + offset,
-                    },
-                });
+                s.search_memory = Some(self.memory(&path, line, index, cx));
             }
             s.navigate_project_file(self.root.clone(), path, line, true, w, cx);
         });
+    }
+    fn memory(&self, path: &std::path::Path, line: usize, index: usize, cx: &App) -> Memory {
+        let offset = self.scroll.0.borrow().base_handle.offset().y.as_f32();
+        let mask = self.mask.read(cx).value();
+        let mut masks = self.masks.clone();
+        if self.filters.mask {
+            masks.retain(|m| m != &mask);
+            masks.insert(0, mask.clone());
+            masks.truncate(12);
+        }
+        Memory {
+            query: self.query.read(cx).value(),
+            exclude: self.exclude.read(cx).value(),
+            filters: self.filters,
+            mask,
+            masks,
+            directory: self.directory.read(cx).value(),
+            in_directory: self.mode == RangeMode::Directory,
+            position: Position {
+                path: path.to_path_buf(),
+                line,
+                index,
+                offset_in_view: index as f32 * HIT_HEIGHT + offset,
+            },
+        }
     }
     fn status(&self, cx: &App) -> String {
         if self.loading {
@@ -277,11 +286,13 @@ impl Panel {
         }
     }
 
-    fn preview(&self, hit: &Hit, height: f32, cx: &App) -> impl IntoElement + use<> {
+    fn preview(hit: &Hit, height: f32, title: bool, cx: &App) -> impl IntoElement + use<> {
         let p = crate::ui_theme::palette(cx);
         let size = crate::ui_font::editor_size(cx);
         let line_height = (size.as_f32() * 1.7).round().max(22.);
-        let visible = ((height - 37.) / line_height).floor().max(1.) as usize;
+        let visible = ((height - if title { 37. } else { 0. }) / line_height)
+            .floor()
+            .max(1.) as usize;
         let selected = hit.line - hit.context_start;
         let first = selected
             .saturating_sub(visible / 2)
@@ -303,24 +314,26 @@ impl Panel {
         let line_numbers = rgb(crate::ui_theme::color(cx, 0x535962, 0x858a94));
         let border = rgb(p.popup_border);
         v_flex()
-            .h(px(height))
+            .when(title, |v| v.h(px(height)))
+            .when(!title, |v| v.size_full())
             .overflow_hidden()
-            .child(div().mx(px(12.)).h(px(1.)).bg(border))
-            .child(
-                h_flex()
-                    .px(px(23.))
-                    .h(px(36.))
-                    .gap_2()
-                    .child(div().max_w(relative(0.52)).truncate().child(name))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(crate::ui_theme::color(cx, 0x787e89, 0x666c75)))
-                            .child(parent),
-                    ),
-            )
+            .when(title, |v| {
+                v.child(div().mx(px(12.)).h(px(1.)).bg(border)).child(
+                    h_flex()
+                        .px(px(23.))
+                        .h(px(36.))
+                        .gap_2()
+                        .child(div().max_w(relative(0.52)).truncate().child(name))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(crate::ui_theme::color(cx, 0x787e89, 0x666c75)))
+                                .child(parent),
+                        ),
+                )
+            })
             .child(
                 v_flex()
                     .flex_1()
@@ -489,9 +502,13 @@ impl Render for Panel {
             .text_size(px(12.))
             .capture_action(cx.listener(|s, _: &MoveDown, _, cx| s.select(true, cx)))
             .capture_action(cx.listener(|s, _: &MoveUp, _, cx| s.select(false, cx)))
-            .capture_action(cx.listener(|s, _: &Enter, w, cx| {
+            .capture_action(cx.listener(|s, key: &Enter, w, cx| {
                 cx.stop_propagation();
-                s.open(s.selected, w, cx);
+                if key.secondary && !s.files_only {
+                    s.send_to_find(w, cx);
+                } else {
+                    s.open(s.selected, w, cx);
+                }
             }));
         if self.files_only {
             return self.file_list(panel, query, w, cx);
@@ -524,7 +541,7 @@ impl Render for Panel {
                         .pr(px(22.))
                         .child(self.list(list_height, cx)),
                 )
-                .child(self.preview(hit, body - list_height, cx))
+                .child(Self::preview(hit, body - list_height, true, cx))
             })
             .when(current.is_none(), |v| {
                 v.child(
@@ -546,24 +563,37 @@ impl Render for Panel {
                     .px(px(20.))
                     .gap_3()
                     .text_color(muted)
-                    .when(!status.is_empty() && current.is_some(), |v| {
-                        v.child(div().max_w(px(270.)).truncate().child(status.clone()))
-                    })
-                    .when(status.is_empty() || current.is_none(), |v| {
-                        v.child(t("↑ ↓ Select"))
-                    })
-                    .child(t("Esc Close"))
-                    .child(div().flex_1())
-                    .child("Enter")
+                    .child(
+                        crate::ui_style::checkbox("search-new-tab", cx)
+                            .checked(self.new_tab)
+                            .label(t("Open results in new tab"))
+                            .on_click(cx.listener(|s, checked, _, cx| {
+                                s.new_tab = *checked;
+                                let _ = s
+                                    .owner
+                                    .update(cx, |owner, _| owner.find_window.new_tab = *checked);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(current.is_some(), |v| v.child(status.clone())),
+                    )
+                    .child("Ctrl+Enter")
                     .child(
                         Button::new("search-open")
                             .h(px(28.))
                             .px(px(13.))
                             .rounded(px(4.))
-                            .when(current.is_some(), |v| v.border_color(outline))
-                            .label(t("Open in Editor"))
-                            .disabled(current.is_none())
-                            .on_click(cx.listener(|s, _, w, cx| s.open(s.selected, w, cx))),
+                            .border_color(outline)
+                            .label(t("Open in Find Window"))
+                            .disabled(
+                                self.query.read(cx).value().is_empty() || self.error.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| s.send_to_find(w, cx))),
                     ),
             )
     }
@@ -664,6 +694,8 @@ impl Review {
                 token: Cancel::default(),
                 task: Task::ready(()),
                 loading: false,
+                send_pending: false,
+                new_tab: self.find_window.new_tab,
                 error: None,
                 results: Results::default(),
                 selected: 0,
@@ -1015,6 +1047,11 @@ mod tests {
         settle(cx);
         review.read_with(cx, |s, _| assert!(s.search_memory.is_some()));
         cx.simulate_keystrokes("ctrl-shift-f");
+        settle(cx);
+        cx.simulate_keystrokes("ctrl-enter");
+        settle(cx);
+        review.read_with(cx, |s, _| assert!(s.find_window.available()));
+        cx.simulate_keystrokes("ctrl-shift-f");
         cx.run_until_parked();
         let panel = review.read_with(cx, |s, _| {
             s.search_panel.as_ref().unwrap().upgrade().unwrap()
@@ -1030,6 +1067,7 @@ mod tests {
         review.read_with(cx, |s, _| {
             assert_eq!(s.repo.path, root.join("other"));
             assert!(s.search_memory.is_none());
+            assert!(!s.find_window.available());
         });
         fs::remove_dir_all(root).unwrap();
     }

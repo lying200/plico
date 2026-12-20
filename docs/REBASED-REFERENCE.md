@@ -15987,6 +15987,8 @@ loading/fetch-dark-20261219-154704-684/30-fetch-corner.png 至 33-reload-corner.
 
 ## 源码逐行 Git 注释（2026-12-20，替代顶部提示）
 
+**补核标签与正文。** 同一 Rebased 临时仓库，双击源码后焦点在编辑器，右击行号再开注释（下述目录 `tab-source.png`、`tab-enabled.png`）。`probe.log` 中标签底与行号栏顶都在逻辑屏幕 Y=280，开关只改变宽度。标签提示文本为完整路径，未截到浮层。右端是更多菜单（`tab-rail.png`）。同一参考提交的 `platform/platform-impl/.../fileEditor/impl/` 中 EditorWindow.addComposite、EditorTabbedContainer.insertTab 把文件名与动作交给标签，EditorsSplitters 用 FileEditorManagerImpl.getFileTooltipText 更新路径提示，EditorComposite.createEditorComponent 将正文居中、顶部留给附加组件。FileEditorManagerTest.testTabOrder 只验证标签次序。Plico 移除 project_view 重复标题，ui/chrome 在标签提示完整路径，按产品要求将现有重载合入右端 Markdown 所用区域，保留原确认与错误处理。
+
 Windows Rebased 1.1.20（262.10968.SNAPSHOT），独立配置和 PlicoTest 独立桌面，沿用下节临时仓库、bare 和中文空格文件。以下局部截图在 `artifacts/line-history/gutter/`，英文深色，150%。独立配置首次打开为传统菜单（`opened.png`、`menu.png`、`blame.png`），重开为 Islands（`ref2.png`），布局以后者为准。
 
 * 行号栏右击首项 Annotate with Git Blame，无快捷键显示。Islands 开关对应 `checked.png`、`off.png`、`islands.png`，原 67 逻辑像素的行号栏增至 171，注释位于行号左侧。22 逻辑像素行高，同提交连续行仍重复 Yesterday 和作者，Bob 的最新提交文字更亮，光标行底色延伸至行号；悬停出现完整提交号、作者邮箱、日期时间和说明（`hover.png`）。
@@ -16000,7 +16002,8 @@ Windows 原生 Plico 对照（同目录、同文件、150%、独立桌面，另�
 * `pl2-source-detail.png` → `pl2-entry.png` → `pl2-base.png`。日期和作者在行号左侧，按提交时间分色、HEAD 亮显，重复行保留文字。行号右键首项可切换并显示勾选，Soft-Wrap 独立开关（`pl2-checked-detail.png`）。`pl2-detail.png` 悬停可读完整哈希和摘要，左击 Bob 选中 Log 的 Update value（`pl2-goto.png`），切回恢复，Close Annotations 收起（`pl2-close.png`）。
 * `pl2-insert.png`、`pl2-delete.png` 实际 Enter 和退格，Alice 从第 3 行移至第 4 行再回位。`pl2-wrapped.png` 外部插入的长行跨五行，下一逻辑行仍对齐。按逻辑行绘制，编辑器保有草稿、光标和预编辑，变动行空白。后台只映射精确相等的行，限制 5 MiB 文档、5 万行、8 MiB Git 输出，超限提示。切换标签释放快照，文件保存和兜底轮询复核根、索引、HEAD 后复用。
 * `ws-actions.png` 右击不被提示遮挡，Show Diff 打开 Bob 的只读 1 → 42（`ws-diff.png`），Alice 跳至 Add sample（`ws-jump.png`）。`zh-detail.png`、`zh-still.png`、`zh-history2.png` 为中文浅色和 16 号编辑器，Show in File History 复用独立历史标签并定位 Bob。未触碰系统剪贴板。后台测试覆盖 IME 预编辑、取消、同哈希多仓和 4096 行插删。
-* 差异保留在编辑器原有文件名行、行号栏及菜单间距。英文样本注释宽 156、行高 30 物理像素（参考 150、33），采用 Plico 编辑器字号和深浅配色。文件历史沿用标签而非底部面板。仅提供关闭、差异、复制提交号和文件历史，未移植 View、Options、历史版本再注释及 IDE 书签。重命名前找不到同路径时 Diff 报错。未核对 Log 跳转后的精确键盘焦点、屏幕缩放切换、滚轮与剪贴板结果。
+* 移除重复标题后，见 `pt-start.png` → `pt-detail.png` → `pt-end.png`。首行顶部从客户区 Y=180 移至 126，三张原图中 sample 字形顶端均为 Y=134。标签悬停显示完整路径（`pt-path.png`）。右上重载触发原确认框，取消后保留内容（`pt-confirm-detail.png`、`pt-cancel-detail.png`），原有自动保存仍会运行。复核历史无重载、Markdown 分栏与预览、二进制提示（`pt-history.png`、`pt-markdown.png`、`pt-preview.png`、`pt-binary.png`）。未点确认丢弃草稿。
+* 差异保留在行号栏及菜单间距。英文样本注释宽 156、行高 30 物理像素（参考 150、33），采用 Plico 编辑器字号和深浅配色。文件历史沿用标签而非底部面板。仅提供关闭、差异、复制提交号和文件历史，未移植 View、Options、历史版本再注释及 IDE 书签。重命名前找不到同路径时 Diff 报错。未核对 Log 跳转后的精确键盘焦点、屏幕缩放切换、滚轮与剪贴板结果。
 
 ## 源码当前行 Git 追溯（2026-12-19）
 

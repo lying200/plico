@@ -667,6 +667,8 @@ impl Review {
                     .find(|(_, tab)| tab.entity_id() == *id)
                 {
                     let preview = tab.read(cx).preview;
+                    let file = tab.read(cx);
+                    let path = file.root().join(&file.path).to_string_lossy().into_owned();
                     let menu_owner = cx.entity().downgrade();
                     let tab_id = tab.entity_id();
                     let name = tab
@@ -701,6 +703,8 @@ impl Review {
                             div()
                                 .max_w(px(200.))
                                 .truncate()
+                                .id(("file-tab-name", index))
+                                .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx))
                                 .when(preview, |d| d.italic())
                                 .child(name),
                         )
@@ -858,7 +862,7 @@ impl Review {
             .children(
                 self.active_file_index()
                     .and_then(|i| self.file_tabs.get(i))
-                    .and_then(|tab| tab.update(cx, |tab, cx| tab.markdown_toolbar(cx))),
+                    .and_then(|tab| tab.update(cx, |tab, cx| tab.file_toolbar(cx))),
             )
     }
 }

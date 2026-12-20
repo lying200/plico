@@ -983,9 +983,23 @@ impl FileTab {
             cx.new(|_| gpui_kit::component::resizable::ResizableState::default())
         });
     }
-    pub fn markdown_toolbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.has_markdown_document() {
+    pub fn file_toolbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.history {
             return None;
+        }
+        let markdown = self.has_markdown_document();
+        let reload = Button::new(if markdown {
+            "markdown-reload"
+        } else {
+            "reload-file"
+        })
+        .ghost()
+        .small()
+        .icon(Icon::default().path("jb/refresh_dark.svg").size(px(16.)))
+        .tooltip(t("Reload file"))
+        .on_click(cx.listener(|s, _, window, cx| s.reload(window, cx)));
+        if !markdown {
+            return Some(reload.into_any_element());
         }
         Some(
             h_flex()
@@ -1019,14 +1033,7 @@ impl FileTab {
                                 }))
                         }),
                 )
-                .child(
-                    Button::new("markdown-reload")
-                        .ghost()
-                        .small()
-                        .icon(Icon::default().path("jb/refresh_dark.svg").size(px(16.)))
-                        .tooltip(t("Reload file"))
-                        .on_click(cx.listener(|s, _, window, cx| s.reload(window, cx))),
-                )
+                .child(reload)
                 .into_any_element(),
         )
     }
@@ -1387,29 +1394,6 @@ impl Render for FileTab {
             .on_action(
                 cx.listener(|s, _: &ShowSelectionHistory, _, cx| s.history_requested(true, cx)),
             )
-            .when(!self.has_markdown_document(), |v| {
-                v.child(
-                    h_flex()
-                        .h(px(36.))
-                        .flex_shrink_0()
-                        .px_3()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(self.path.to_string_lossy().into_owned()),
-                        )
-                        .child(
-                            Button::new("reload-file")
-                                .ghost()
-                                .icon(Icon::default().path("jb/refresh_dark.svg").size(px(16.)))
-                                .tooltip(t("Reload file"))
-                                .on_click(cx.listener(|s, _, w, cx| s.reload(w, cx))),
-                        ),
-                )
-            })
             .children(
                 self.editing
                     .as_ref()
@@ -1687,6 +1671,41 @@ mod source_navigation_tests {
     use gpui::AppContext as _;
     use std::path::PathBuf;
     #[gpui::test]
+    fn file_toolbar_excludes_history_and_annotations_keep_source_origin(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui::component::init);
+        let mut source = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let path = PathBuf::from("示例 file.rs");
+            let history = cx.new(|_| FileTab::history(PathBuf::new(), path.clone()));
+            assert!(history.update(cx, |s, cx| s.file_toolbar(cx)).is_none());
+            let tab = cx.new(|_| {
+                let mut file = FileTab::new(PathBuf::new(), path);
+                file.pending = Some(b"fn sample() {}\n".to_vec());
+                file
+            });
+            source = Some(tab.clone());
+            gpui::component::Root::new(tab, w, cx)
+        });
+        let source = source.unwrap();
+        let mut positions = Vec::new();
+        for enabled in [false, true, false] {
+            cx.update(|w, cx| {
+                source.update(cx, |s, cx| {
+                    assert!(s.file_toolbar(cx).is_some());
+                    if enabled != s.annotations_enabled {
+                        s.toggle_line_history(w, cx);
+                    }
+                });
+                let _ = w.draw(cx);
+                let viewer = source.read(cx).viewer.as_ref().unwrap().read(cx);
+                positions.push(viewer.visible_source_line_extents()[0].1);
+            });
+        }
+        assert_eq!(positions, [positions[0]; 3]);
+    }
+    #[gpui::test]
     fn hidden_markdown_releases_preview_but_retains_edited_document(cx: &mut gpui::TestAppContext) {
         cx.update(gpui::component::init);
         let mut handles = None;
@@ -1787,7 +1806,7 @@ mod source_navigation_tests {
                     "source mode must not create a preview"
                 );
                 assert!(
-                    s.markdown_toolbar(cx).is_some(),
+                    s.file_toolbar(cx).is_some(),
                     "mode controls must remain available"
                 );
                 assert_eq!(s.editing.as_ref().unwrap().entity_id(), editing.entity_id());
@@ -1803,7 +1822,7 @@ mod source_navigation_tests {
                 s.sync_markdown(cx);
                 assert!(s.markdown.is_none());
                 assert!(s.markdown_subscription.is_none());
-                assert!(s.markdown_toolbar(cx).is_some());
+                assert!(s.file_toolbar(cx).is_some());
                 assert_eq!(s.markdown_split.as_ref().unwrap().entity_id(), split);
                 preview
             })

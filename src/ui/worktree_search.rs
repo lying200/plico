@@ -1,16 +1,23 @@
 use super::*;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
 use plico::worktree_search::{self as scanner, Hit, Results};
+mod controls;
 mod file_list;
 mod scope;
+use controls::{Filters, RangeMode};
+use scanner::exclusions::Scopes;
 
-const HIT_HEIGHT: f32 = 24.;
+const HIT_HEIGHT: f32 = 22.;
 
 // Only the last navigation in this repository session. Never retain snippets or editor state.
 pub(super) struct Memory {
     query: SharedString,
     exclude: SharedString,
-    enabled: bool,
+    filters: Filters,
+    mask: SharedString,
+    masks: Vec<SharedString>,
+    directory: SharedString,
+    in_directory: bool,
     position: Position,
 }
 
@@ -40,7 +47,14 @@ pub(super) struct Panel {
     query: Entity<InputState>,
     exclude: Entity<InputState>,
     exclude_enabled: bool,
-    project_exclusions: Result<String, String>,
+    filters: Filters,
+    mask: Entity<InputState>,
+    masks: Vec<SharedString>,
+    directory: Entity<InputState>,
+    mode: RangeMode,
+    temporary_visible: bool,
+    scopes: Scopes,
+    last_scope: Option<String>,
     scope_editor: Option<Entity<scope::Editor>>,
     token: Cancel,
     task: Task<()>,
@@ -83,6 +97,10 @@ impl Panel {
         } else {
             SharedString::default()
         };
+        let filters = self.filters;
+        let mask = self.mask.read(cx).value();
+        let directory =
+            (self.mode == RangeMode::Directory).then(|| self.directory.read(cx).value());
         let root = self.root.clone();
         let files_only = self.files_only;
         let active = self.active.clone();
@@ -98,7 +116,8 @@ impl Panel {
                     if files_only {
                         scanner::find_files(&root, &text, active.as_deref(), &worker)
                     } else {
-                        scanner::search(&root, &text, &exclude, &worker)
+                        let options = filters.compile(&root, &mask, directory.as_deref())?;
+                        scanner::search_with(&root, &text, &exclude, &options, &worker)
                     }
                 })
                 .await;
@@ -168,10 +187,21 @@ impl Panel {
                 && let Some(line) = line
             {
                 let offset = self.scroll.0.borrow().base_handle.offset().y.as_f32();
+                let mask = self.mask.read(cx).value();
+                let mut masks = self.masks.clone();
+                if self.filters.mask {
+                    masks.retain(|m| m != &mask);
+                    masks.insert(0, mask.clone());
+                    masks.truncate(12);
+                }
                 s.search_memory = Some(Memory {
                     query: self.query.read(cx).value(),
                     exclude: self.exclude.read(cx).value(),
-                    enabled: self.exclude_enabled,
+                    filters: self.filters,
+                    mask,
+                    masks,
+                    directory: self.directory.read(cx).value(),
+                    in_directory: self.mode == RangeMode::Directory,
                     position: Position {
                         path: path.clone(),
                         line,
@@ -189,6 +219,9 @@ impl Panel {
         }
         if let Some(error) = &self.error {
             return match error.as_str() {
+                scanner::INVALID_DIRECTORY => t(scanner::INVALID_DIRECTORY).into(),
+                scanner::INVALID_MASK => t(scanner::INVALID_MASK).into(),
+                scanner::INVALID_REGEX => t(scanner::INVALID_REGEX).into(),
                 scanner::INVALID_INPUT => t(scanner::INVALID_INPUT).into(),
                 scanner::WSL_FAILED => t(scanner::WSL_FAILED).into(),
                 scanner::WSL_TIMEOUT => t(scanner::WSL_TIMEOUT).into(),
@@ -378,7 +411,16 @@ impl Panel {
                                     .when(i != s.selected, |v| v.text_color(muted))
                                     .child(label),
                             )
-                            .on_click(cx.listener(move |s, _, w, cx| s.open(i, w, cx)))
+                            .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                                s.selected = i;
+                                s.offset_in_view = None;
+                                if event.click_count() == 2 {
+                                    s.open(i, w, cx)
+                                } else {
+                                    s.query.read(cx).focus_handle(cx).focus(w, cx);
+                                    cx.notify();
+                                }
+                            }))
                     })
                     .collect::<Vec<_>>()
             }),
@@ -407,8 +449,8 @@ fn highlighted(hit: &Hit, preview: bool, cx: &App) -> StyledText {
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::ui_theme::palette(cx);
-        let height = (w.viewport_size().height.as_f32() - 58.).clamp(330., 865.);
-        let body = height - 126. - 43.;
+        let height = (w.viewport_size().height.as_f32() - 58.).clamp(330., 783.);
+        let body = height - 111. - 38. - if self.temporary_visible { 32. } else { 0. };
         let list_height = (body * 0.33).round();
         if let Some(offset) = self.offset_in_view.take() {
             let y = offset.clamp(0., list_height - HIT_HEIGHT) - self.selected as f32 * HIT_HEIGHT;
@@ -421,7 +463,7 @@ impl Render for Panel {
         let current = self.results.hits.get(self.selected);
         let status = self.status(cx);
         let background = rgb(crate::ui_theme::color(cx, 0x26282c, 0xf7f8fa));
-        let scope = rgb(crate::ui_theme::color(cx, 0x494b4e, 0xdfe2e7));
+
         let muted = rgb(crate::ui_theme::color(cx, 0x787e89, 0x666c75));
         let outline = rgb(crate::ui_theme::color(cx, 0x50535c, 0xb4b8bf));
         let focus = rgb(crate::ui_theme::color(cx, 0x3574f0, 0x315fbd));
@@ -438,7 +480,7 @@ impl Render for Panel {
             .prefix(jb_icon("search_dark.svg"))
             .min_h(px(32.))
             .w_full();
-        let exclude = input(&self.exclude).small().min_h(px(27.));
+
         let panel = v_flex()
             .flex_shrink_0()
             .w_full()
@@ -456,70 +498,24 @@ impl Render for Panel {
         }
         panel
             .h(px(height))
+            .child(self.header(w, cx))
             .child(
                 h_flex()
-                    .h(px(42.))
-                    .pl(px(20.))
-                    .pr(px(14.))
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(t("Find in Files")),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(muted)
-                            .child(self.count()),
-                    )
-                    .child(
-                        crate::ui_style::checkbox("search-enable-exclude", cx)
-                            .checked(self.exclude_enabled)
-                            .label(t("Temporary exclusions"))
-                            .on_click(cx.listener(|s, enabled, w, cx| {
-                                s.exclude_enabled = *enabled;
-                                if *enabled {
-                                    s.exclude.read(cx).focus_handle(cx).focus(w, cx);
-                                } else {
-                                    s.exclude.update(cx, |field, cx| field.set_value("", w, cx));
-                                    s.query.read(cx).focus_handle(cx).focus(w, cx);
-                                }
-                                s.update_query(cx);
-                            })),
-                    )
-                    .child(div().w(px(188.)).child(exclude)),
+                    .h(px(38.))
+                    .px(px(6.))
+                    .child(query.suffix(self.options(cx))),
             )
-            .child(h_flex().h(px(38.)).px(px(6.)).child(query))
-            .child(
-                h_flex()
-                    .h(px(46.))
-                    .pt(px(4.))
-                    .line_height(px(19.))
-                    .px(px(20.))
-                    .gap_3()
-                    .text_size(px(11.5))
-                    .child(
-                        div()
-                            .rounded(px(4.))
-                            .bg(scope)
-                            .px(px(7.))
-                            .py(px(2.))
-                            .child(t("In Project")),
-                    )
-                    .child(self.scope_button(cx))
-                    .when(current.is_some(), |v| {
-                        v.child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .text_color(muted)
-                                .child(status.clone()),
-                        )
-                    }),
-            )
+            .child(self.range_row(w, cx))
+            .when(self.temporary_visible, |v| {
+                v.child(
+                    h_flex()
+                        .h(px(32.))
+                        .px(px(20.))
+                        .gap_2()
+                        .child(t("Temporary exclusions"))
+                        .child(input(&self.exclude).small()),
+                )
+            })
             .when_some(current, |v, hit| {
                 v.child(
                     div()
@@ -541,16 +537,21 @@ impl Render for Panel {
                         } else {
                             muted
                         })
-                        .child(div().whitespace_normal().child(status)),
+                        .child(div().whitespace_normal().child(status.clone())),
                 )
             })
             .child(
                 h_flex()
-                    .h(px(43.))
+                    .h(px(38.))
                     .px(px(20.))
                     .gap_3()
                     .text_color(muted)
-                    .child(t("↑ ↓ Select"))
+                    .when(!status.is_empty() && current.is_some(), |v| {
+                        v.child(div().max_w(px(270.)).truncate().child(status.clone()))
+                    })
+                    .when(status.is_empty() || current.is_none(), |v| {
+                        v.child(t("↑ ↓ Select"))
+                    })
                     .child(t("Esc Close"))
                     .child(div().flex_1())
                     .child("Enter")
@@ -573,7 +574,11 @@ impl Review {
         if let Some(panel) = self.search_panel.take().and_then(|p| p.upgrade()) {
             panel.update(cx, |s, cx| {
                 s.stop();
-                if s.scope_editor.take().is_some() {
+                if let Some(editor) = s.scope_editor.take() {
+                    editor.read(cx).stop();
+                    if editor.read(cx).naming.is_some() {
+                        w.close_dialog(cx);
+                    }
                     w.close_dialog(cx);
                 }
             });
@@ -600,7 +605,26 @@ impl Review {
                     .placeholder(t("e.g. generated, *.map"))
                     .default_value(memory.map(|m| m.exclude.clone()).unwrap_or_default())
             });
-            for field in [&query, &exclude] {
+            let mask = cx.new(|cx| {
+                InputState::new(w, cx).default_value(
+                    memory
+                        .map(|m| m.mask.clone())
+                        .unwrap_or_else(|| "*.xml".into()),
+                )
+            });
+            let directory = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(memory.map(|m| m.directory.clone()).unwrap_or_default())
+            });
+            let scopes = Scopes::load(&self.repo.path).unwrap_or_default();
+            let mode = if scopes.selected(files_only).is_some() {
+                RangeMode::Named
+            } else if memory.is_some_and(|m| m.in_directory) {
+                RangeMode::Directory
+            } else {
+                RangeMode::Project
+            };
+            for field in [&query, &exclude, &mask, &directory] {
                 cx.subscribe(field, |s: &mut Panel, field, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         if field == s.exclude {
@@ -625,8 +649,17 @@ impl Review {
                 root: self.repo.path.clone(),
                 query,
                 exclude,
-                exclude_enabled: memory.is_some_and(|m| m.enabled),
-                project_exclusions: scanner::exclusions::load(&self.repo.path),
+                exclude_enabled: memory.is_some_and(|m| !m.exclude.is_empty()),
+                temporary_visible: memory.is_some_and(|m| !m.exclude.is_empty()),
+                filters: memory.map(|m| m.filters).unwrap_or_default(),
+                mask,
+                directory,
+                mode,
+                last_scope: scopes.selected(files_only).map(str::to_owned),
+                scopes,
+                masks: memory
+                    .map(|m| m.masks.clone())
+                    .unwrap_or_else(|| vec!["*.xml".into(), "*.html".into(), "*.css".into()]),
                 scope_editor: None,
                 token: Cancel::default(),
                 task: Task::ready(()),
@@ -656,7 +689,7 @@ impl Review {
                     .w(px(700.))
                     .margin_top(px(((height - 600.) * 0.5).max(22.)))
             } else {
-                dialog.centered(true).w(px(644.))
+                dialog.centered(true).w(px(640.))
             };
             dialog
                 .p_0()
@@ -870,29 +903,30 @@ mod tests {
         let panel = review.read_with(cx, |s, _| {
             s.search_panel.as_ref().unwrap().upgrade().unwrap()
         });
-        let edit = |panel: &Entity<Panel>, cx: &mut gpui::VisualTestContext| {
-            cx.update(|w, cx| panel.update(cx, |p, cx| p.edit_scope(w, cx)));
-            settle(cx);
-        };
-        let token = panel.read_with(cx, |p, _| {
-            assert_eq!(p.results.hits.len(), 3);
-            p.token.clone()
+        let token = panel.read_with(cx, |p, _| p.token.clone());
+        let mut scopes = Scopes::default();
+        scopes.items.push(scanner::exclusions::NamedScope {
+            name: "Local files".into(),
+            pattern: "!file:生成 目录//*".into(),
         });
-        edit(&panel, cx);
-        cx.simulate_input("[bad");
-        cx.simulate_keystrokes("enter");
-        settle(cx);
-        panel.read_with(cx, |p, _| assert!(p.scope_editor.is_some()));
-        cx.simulate_keystrokes("escape");
-        settle(cx);
-        panel.read_with(cx, |p, _| assert!(p.scope_editor.is_none()));
-        assert!(!token.cancelled());
-        edit(&panel, cx);
-        cx.simulate_input("生成 目录");
-        cx.simulate_keystrokes("enter");
+        scopes.save(&root).unwrap();
+        cx.update(|w, cx| {
+            panel.update(cx, |p, cx| {
+                p.choose(RangeMode::Named, Some("Local files".into()), w, cx)
+            })
+        });
         settle(cx);
         assert!(token.cancelled());
-        assert_eq!(scanner::exclusions::load(&root).unwrap(), "生成 目录");
+        panel.read_with(cx, |p, _| assert_eq!(p.results.hits.len(), 2));
+        cx.update(|w, cx| panel.update(cx, |s, cx| s.toggle_mask(true, w, cx)));
+        cx.simulate_input("*.txt,!Demo.*");
+        settle(cx);
+        panel.read_with(cx, |p, cx| {
+            assert_eq!(p.mask.read(cx).value(), "*.txt,!Demo.*");
+            assert!(p.results.hits.is_empty());
+        });
+        cx.update(|w, cx| panel.update(cx, |s, cx| s.toggle_mask(false, w, cx)));
+        settle(cx);
         panel.read_with(cx, |p, _| assert_eq!(p.results.hits.len(), 2));
         cx.simulate_keystrokes("escape");
         settle(cx);
@@ -904,13 +938,23 @@ mod tests {
         let files = review.read_with(cx, |s, _| {
             s.search_panel.as_ref().unwrap().upgrade().unwrap()
         });
+        files.read_with(cx, |p, _| assert_eq!(p.results.files.len(), 3));
+        cx.update(|w, cx| {
+            files.update(cx, |s, cx| {
+                s.choose(RangeMode::Named, Some("Local files".into()), w, cx)
+            })
+        });
+        settle(cx);
         files.read_with(cx, |p, _| assert_eq!(p.results.files.len(), 2));
-        edit(&files, cx);
-        cx.simulate_keystrokes("ctrl-a backspace enter");
+        cx.update(|w, cx| files.update(cx, |s, cx| s.choose(RangeMode::Named, None, w, cx)));
         settle(cx);
         files.read_with(cx, |p, _| assert_eq!(p.results.files.len(), 3));
-        assert!(scanner::exclusions::load(&root).unwrap().is_empty());
-        edit(&files, cx);
+        assert_eq!(
+            Scopes::load(&root).unwrap().text.as_deref(),
+            Some("Local files")
+        );
+        cx.update(|w, cx| files.update(cx, |s, cx| s.edit_scope(w, cx)));
+        settle(cx);
         cx.update(|w, cx| {
             review.update(cx, |s, cx| s.open_repository(root.join("src"), w, cx));
             assert!(!w.has_active_dialog(cx));

@@ -189,3 +189,11 @@ platform/icons/src/language/{kotlin,go,ruby}.svg
 platform/icons/src/expui/language/{php,scala}.svg
 platform/icons/src/expui/fileTypes/{Csharp,html,sql,swiftLang}.svg
 file-css_4x.svg (both themes): platform/icons/src/expui/fileTypes/css.svg
+
+Find in Files and scope controls (unmodified, tinted by the current theme):
+JetBrains s.r.o. and contributors, Apache-2.0, see LICENSE.txt.
+https://github.com/detachhead/rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform/icons/src/expui
+general/filter_dark.svg
+inline/matchCase_dark.svg
+inline/exactWords_dark.svg
+inline/regex_dark.svg

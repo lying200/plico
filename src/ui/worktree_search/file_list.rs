@@ -44,8 +44,7 @@ impl Panel {
                             .child(t("Files")),
                     )
                     .child(div().flex_1())
-                    .child(div().pr(px(8.)).child(t("Project Files")))
-                    .child(self.scope_button(cx)),
+                    .child(self.scope_picker(cx)),
             )
             .child(h_flex().px(px(6.)).h(px(44.)).child(query));
         if !expanded {

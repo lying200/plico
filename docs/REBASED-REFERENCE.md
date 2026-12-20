@@ -1,5 +1,58 @@
 # Rebased 源码对照入口
 
+## 全文搜索文件掩码、命中与焦点
+
+实施前在下节同一隔离 Windows 会话复测，`artifacts/search/real/`。入口 entry →
+FindInPath（Ctrl+Shift+F）→ results 为 960×1174，标题、输入、范围、命中行高分别
+约 55、48、54、33 像素，列表结束于 y=483。single 单击预览，double 双击打开。
+enabled、dropdown、mix、maskerror、off 为勾选聚焦、默认历史、*.txt,!Item*.txt
+保留 7 个 Demo.txt、分号红框、取消勾选灰显并全选正文输入。!*.map 双击后重开
+（returnMask、recent）选择回首行且历史置顶；Esc 未提交的文本未替换上次导航
+（afterEsc）。case、word、regex 是区分大小写、整词、正则；dir、dirsrc、direct 是
+空目录错误、限定 src 得 47 项及切换递归。按键用 Swing 队列，非物理键盘。
+
+对照下节 ce76b45f 的 FindPopupHeader、FindPopupPanel.initByModel 和 DoubleClickListener、
+FindPopupSearchStateTest（同一行只占一个结果，避免空转）、FindInProjectTask →
+FindInProjectUtil.createFileMaskCondition → PatternUtil.convertToRegex，按文件名忽略
+ASCII 大小写，正向并集减 ! 反向并集，* 和 ? 为通配。映射到 worktree_search 和
+ui/worktree_search。刻意保留导航后的视口记忆；历史限当前项目会话。仅工作树内目录，
+不接 IDE 模块、索引、上下文语法或独立 Find 工具窗口，保留打开所选文件的真实操作。
+首轮 visual-rp1/results 对比 real/results，文字按钮字重过大，换用同 commit 的
+platform/icons/src/expui/inline 下 matchCase、exactWords、regex 和 general/filter；
+FindPopupHeader 控制位置，过滤入口打开 Plico 原有临时排除，不模拟 IDE 语言过滤。
+
+## 本机命名范围与编辑器（取代单组排除入口）
+
+实现前复测 Windows Rebased 1.1.20（262.10968.SNAPSHOT），独立桌面
+PlicoTest36a9eb7d8531488a8ae53ab0e9f504b4，PID 26080，150%，沿用下文
+plico-memory-a1b1（e6ecbd0，本地 bare）。`artifacts/search/real/` 下 scope、manage、
+add、name、editor 为 Scope → … → + → Local → 输入名称，左栏选中，右栏名称、模式、
+双色图例、文件树和四个按钮，1221×1031。exclude、applied 是 lib 递归排除与 Apply；
+file、fileexcluded 中展开 generated 选 Demo.txt 后两递归按钮禁用，Exclude 追加
+`&&!file:generated/Demo.txt`。Cancel 返回 All Places 53 项，重开只保留已应用部分，
+OK 切为 Local files 51 项（cancel、persist、ok）。删除、错误及 Files 下拉见下文 memory。
+
+对照 ce76b45f（非安装构建）ScopeChooserCombo、ScopeChooserConfigurable、
+ScopeConfigurable、ScopeEditorPanel 及 ScopeEditorPanelTest，Apply 写定义，OK 另选当前项。
+ProjectPatternProvider.createPackageSet 的根目录递归为 */，单文件不生成递归表达式。
+FilePatternPackageSet、FilePackageSetParserExtension、PatternRegexpConvertorTest 中
+末尾 /* 限直接子文件，//* 可递归，否定与交并组合，连词后空格可报错。
+本地 ui/worktree_search/scope 和 worktree_search/exclusions 实现本机范围、两个入口
+各自选择、旧规则兼容 glob:、惰性子树和扫描前剪枝。计数稳定 200ms 后后台枚举默认
+可搜索文件名全集，不限已展开项；达到 25 万项、8 秒或有跳过时标部分计数。无常驻索引，
+不写共享 VCS 或模块配置。
+
+原生复验（同上仓库、语言和 150%，独立 GPUI 窗口，按键及点击派发，输入用测试注入）：
+`artifacts/search/visual-rp2/` 的 single-crop、opened、returned 为单击预览、双击跳行、
+重开定位，正文 50 项（默认剪枝比参考少 3）。exclude-crop 与 real/exclude-crop
+同为 1200×1020；名称、模式和四按钮约 42px。排除 lib 后 54/55，fileexcluded
+再排除文件为 53/55；applied → cancel → persist → active 只保留 lib。visual-rp1
+另验 mix、invalid、dir、removed、restored，最后一项删除后返回 All Places。
+visual-compact4/results、editor、error（中文浅色 1154×766）重启选中已存范围、
+按钮和图例可见，语法错误仍有英文。visual-rw1 的 exclude、files、selected-crop、
+reopen-crop 为 legion-wsl 共用定义、独立选择。目录颜色、字体、图标位置仍有差异，
+未测物理按键和滚轮。当前底部操作仍打开编辑器，下阶段按独立结果窗口复核。
+
 ## 项目原生窗口标题（2026-12-19）
 
 Windows Rebased 1.1.20（262.10968.SNAPSHOT）在隔离桌面直接打开临时仓库“星河 项目”

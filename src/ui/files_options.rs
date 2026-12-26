@@ -172,12 +172,7 @@ impl Review {
         let options = self.log_files_options;
         let preview = self.bottom_preview;
         let focus = self.files_focus.clone();
-        Button::new("log-files-view-options")
-            .ghost()
-            .small()
-            .w(px(28.))
-            .h(px(28.))
-            .icon(jb_icon("history-show_dark.svg"))
+        log_toolbar_button("log-files-view-options", "history-show_dark.svg")
             .tooltip(t("View Options"))
             .dropdown_menu(move |menu, _, _| {
                 let directory = owner.clone();

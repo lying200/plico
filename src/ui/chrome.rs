@@ -15,7 +15,7 @@ impl Review {
                 .focus_handle(self.main_menu_focus.clone())
                 .ghost()
                 .icon(jb_icon("windowsMenu@20x20_dark.svg"))
-                .icon_size(px(16.))
+                .icon_size(px(20.))
                 .tooltip(t("Main menu"))
                 .accessibility_label(t("Main menu"))
                 .on_click(cx.listener(|s, _, window, cx| {
@@ -373,6 +373,7 @@ impl Review {
     }
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let toolbar = h_flex()
+            .relative()
             .h_full()
             .items_center()
             .flex_shrink_0()
@@ -381,9 +382,10 @@ impl Review {
             .pr_3()
             .gap_2()
             .bg(rgb(crate::ui_theme::palette(cx).shell))
+            .child(project_header_tint(&self.repo.path, cx))
             .child(
                 div()
-                    .w(px(48.))
+                    .w(px(46.))
                     .h_full()
                     .flex_shrink_0()
                     .flex()
@@ -403,7 +405,7 @@ impl Review {
                 titlebar_button("update-project")
                     .ghost()
                     .icon(jb_icon("update_dark.svg"))
-                    .icon_size(px(16.))
+                    .icon_size(px(20.))
                     .tooltip(t("Update Project"))
                     .accessibility_label(t("Update Project"))
                     .disabled(self.operation.busy() || self.settings_open)
@@ -413,7 +415,7 @@ impl Review {
                 titlebar_button("push")
                     .ghost()
                     .icon(jb_icon("push_dark.svg").size(px(16.)))
-                    .icon_size(px(16.))
+                    .icon_size(px(20.))
                     .tooltip(t("Push"))
                     .accessibility_label(t("Push"))
                     .disabled(self.operation.busy() || self.settings_open)
@@ -531,14 +533,24 @@ impl Review {
                 )
             })
             .child(div().flex_1())
+            .child(
+                titlebar_button("title-search")
+                    .ghost()
+                    .icon(jb_icon("search_dark.svg"))
+                    .icon_size(px(20.))
+                    .tooltip(format!("{} (Shift Shift)", t("Search Everywhere")))
+                    .accessibility_label(t("Search Everywhere"))
+                    .disabled(self.settings_open)
+                    .on_click(cx.listener(|s, _, w, cx| s.open_search(true, w, cx))),
+            )
             .child(self.settings_title_button(cx))
     }
 
     fn settings_title_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         titlebar_button("settings")
             .ghost()
-            .icon(jb_icon("settings_dark.svg").size(px(14.)))
-            .icon_size(px(14.))
+            .icon(jb_icon("settings_dark.svg"))
+            .icon_size(px(20.))
             .tooltip(format!("{} (Ctrl+Alt+S)", t("Settings")))
             .accessibility_label(t("Settings"))
             .on_click(cx.listener(|s, _, w, cx| s.open_settings(w, cx)))
@@ -579,7 +591,7 @@ impl Review {
             .bg(rgb(crate::ui_theme::palette(cx).panel))
             .child(
                 h_flex()
-                    .h(tab_height(cx) + px(8.))
+                    .h(tab_strip_height(cx))
                     .flex_shrink_0()
                     .px_2()
                     .gap_1()
@@ -625,10 +637,10 @@ impl Review {
     pub(super) fn git_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let log_menu_owner = cx.entity().downgrade();
         h_flex()
-            .h(tab_height(cx) + px(8.))
+            .h(tab_strip_height(cx))
             .flex_shrink_0()
-            .px(px(11.))
-            .gap(px(8.))
+            .px(px(6.))
+            .gap(px(4.))
             .bg(rgb(crate::ui_theme::palette(cx).panel))
             .rounded_t(px(10.))
             .border_b_1()

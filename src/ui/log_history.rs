@@ -68,12 +68,7 @@ impl Review {
             || self.graph_print_loading
             || self.log.rows().is_empty()
             || self.log.model().is_none();
-        Button::new("log-view-options")
-            .ghost()
-            .small()
-            .w(px(28.))
-            .flex_shrink_0()
-            .icon(jb_icon("history-show_dark.svg"))
+        log_toolbar_button("log-view-options", "history-show_dark.svg")
             .tooltip(t("View Options"))
             .accessibility_label(t("View Options"))
             .dropdown_menu(move |mut menu, _, cx| {
@@ -148,6 +143,8 @@ impl Review {
         let selection_color = row_selection(&self.history_focus, window, cx);
         let row_height = log_row_height(cx);
         let root_column = log_root_column::Column::new(self, window, cx);
+        let roots_width = root_column.as_ref().map_or(px(0.), |column| column.width());
+        let columns = log_columns(self.history_toolbar_width, roots_width);
         let root_scroll = self.history_scroll.clone();
         let root_ids = self.log.ids().clone();
         let checkout_enabled = !self.operation.busy() && !self.operation.saving_documents();
@@ -184,12 +181,10 @@ impl Review {
                     .on_prepaint(observe_review_width(cx.entity().downgrade(), false))
                     .h(px(LOG_TOOLBAR_HEIGHT))
                     .flex_shrink_0()
-                    .px_2()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(rgb(crate::ui_theme::palette(cx).border))
-                    .child(div().flex_1().min_w_0().max_w(px(260.)).child(
-                        Input::new(&self.filter_search).small()
+                    .px(px(4.))
+                    .gap(px(4.))
+                    .child(div().flex_shrink_1().min_w_0().w(px(if self.history_toolbar_width >= px(760.) { 220. } else { 168. })).child(
+                        Input::new(&self.filter_search).h(px(30.))
                             .prefix(jb_icon("search_dark.svg"))
                             .suffix(h_flex()
                                 .child(Button::new("filter-regex").ghost().small().label(".*")
@@ -202,6 +197,13 @@ impl Review {
                     .when(self.history_toolbar_width >= px(650.), |v| v.child(self.user_menu.clone())
                         .child(self.date_filter_control(cx)).child(self.paths_menu.clone()))
                     .when(self.history_toolbar_width < px(650.), |v| v.child(self.filter_overflow(self.history_toolbar_width < px(360.),cx)))
+                    .child(div().flex_grow(1.))
+                    .when(self.history_toolbar_width >= px(300.), |bar| bar.child(
+                        log_toolbar_button("refresh-log","refresh_dark.svg")
+                            .disabled(self.log_query.busy() || self.log_query.history_loading())
+                            .tooltip(t("Refresh"))
+                            .accessibility_label(t("Refresh"))
+                            .on_click(cx.listener(|s,_,w,cx| s.refresh_current(w,cx)))))
                     .child(self.log_view_options(cx)),
             )
             .child(
@@ -223,7 +225,7 @@ impl Review {
                                 v_flex()
                                     .h_full()
                                     .w_full()
-                                    .min_w(px(736.))
+                                    .min_w(columns.minimum)
                                     .child(
                                         div()
                                             .relative()
@@ -264,7 +266,7 @@ impl Review {
                                         .px_2()
                                         .gap_2()
                                         .when(root_column.is_some(), |d| d.pl_0().gap_0())
-                                        .min_w(px(736.))
+                                        .min_w(columns.minimum)
                                         .when(head_states[i].included, |d| d.bg(rgb(crate::ui_theme::color(cx, 0x1d2336, 0xe3ebfe))))
                                         // VcsLogNewUiCellWrapper: single-repository selection
                                         // has 4px side insets and Popup.Selection.arc=8 (diameter).
@@ -323,17 +325,17 @@ impl Review {
                                         ))
                                         .child(
                                             div()
-                                                .w(px(110.)).flex_shrink_0()
+                                                .w(columns.author).flex_shrink_0()
                                                 .when(root_column.is_some(), |d| d.mr_2())
-                                                .text_color(rgb(crate::ui_theme::palette(cx).muted))
+                                                .text_color(rgb(crate::ui_theme::palette(cx).foreground))
                                                 .truncate()
                                                 .child(c.author.clone()),
                                         )
                                         .child(
                                             div()
-                                                .w(px(145.)).flex_shrink_0()
+                                                .w(columns.date).flex_shrink_0()
                                                 .truncate()
-                                                .text_color(rgb(crate::ui_theme::palette(cx).muted))
+                                                .text_color(rgb(crate::ui_theme::palette(cx).foreground))
                                                 .child(plico::commit_date::format(&c.date)),
                                         )
                                         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
@@ -512,6 +514,37 @@ impl Review {
                     )),
             )
             .child(self.history_footer(cx))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LogColumns {
+    minimum: Pixels,
+    author: Pixels,
+    date: Pixels,
+}
+
+// Keep the graph, subject and references together. Only scroll horizontally
+// when even the compact metadata columns cannot fit next to them.
+fn log_columns(viewport: Pixels, roots: Pixels) -> LogColumns {
+    let width = (viewport - roots).as_f32();
+    LogColumns {
+        minimum: roots + px(400.),
+        author: px((width * 0.18).clamp(76., 110.).round()),
+        date: px((width * 0.21).clamp(104., 132.).round()),
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+#[core::prelude::v1::test]
+fn log_columns_leave_space_for_commit_and_account_for_roots() {
+    for width in [320., 400., 480., 566., 900., 1400.] {
+        for roots in [0., 10., 120., 300.] {
+            let cols = log_columns(px(width), px(roots));
+            let content = px(width).max(cols.minimum) - px(roots);
+            assert!(content - cols.author - cols.date >= px(200.));
+            assert!(cols.minimum <= px(400. + roots));
+        }
     }
 }
 

@@ -363,15 +363,8 @@ impl Review {
             .flex_shrink_0()
             .px(px(4.))
             .gap(px(2.))
-            .border_b_1()
-            .border_color(rgb(crate::ui_theme::palette(cx).border))
             .child(
-                Button::new("files-show-diff")
-                    .ghost()
-                    .small()
-                    .w(px(28.))
-                    .h(px(28.))
-                    .icon(jb_icon("diff_dark.svg"))
+                log_toolbar_button("files-show-diff", "diff_dark.svg")
                     .tooltip(t("Show Diff · Ctrl+D"))
                     .disabled(!can_diff)
                     .on_click(cx.listener(|s, _, w, cx| s.open_diff_tab(w, cx))),
@@ -379,23 +372,13 @@ impl Review {
             .when(!self.local, |bar| bar.child(self.files_view_options(cx)))
             .child(div().flex_1())
             .child(
-                Button::new("files-expand-all")
-                    .ghost()
-                    .small()
-                    .w(px(28.))
-                    .h(px(28.))
-                    .icon(jb_icon("expandAll_dark.svg"))
+                log_toolbar_button("files-expand-all", "expandAll_dark.svg")
                     .tooltip(t("Expand All"))
                     .disabled(!has_tree)
                     .on_click(cx.listener(|s, _, _, cx| s.set_files_expanded(true, cx))),
             )
             .child(
-                Button::new("files-collapse-all")
-                    .ghost()
-                    .small()
-                    .w(px(28.))
-                    .h(px(28.))
-                    .icon(jb_icon("collapseAll_dark.svg"))
+                log_toolbar_button("files-collapse-all", "collapseAll_dark.svg")
                     .tooltip(t("Collapse All"))
                     .disabled(!has_tree)
                     .on_click(cx.listener(|s, _, _, cx| s.set_files_expanded(false, cx))),
@@ -414,6 +397,7 @@ impl Review {
             .min_h_0()
             .bg(rgb(crate::ui_theme::palette(cx).panel))
             .child(self.files_toolbar(cx))
+            .child(div().h(px(4.)).flex_shrink_0())
             .child(
                 div()
                     .relative()
@@ -506,11 +490,16 @@ impl Review {
                                                             cx,
                                                         )
                                                         .muted))
-                                                        .child(if path.as_os_str().is_empty() {
-                                                            log_file_count(*count)
-                                                        } else {
-                                                            count.to_string()
-                                                        }),
+                                                        .flex_shrink_0()
+                                                        .child(
+                                                            if area == Area::Commit
+                                                                || path.as_os_str().is_empty()
+                                                            {
+                                                                log_file_count(*count)
+                                                            } else {
+                                                                count.to_string()
+                                                            },
+                                                        ),
                                                 )
                                                 .on_click(move |_, _, cx| {
                                                     let _ = owner.update(cx, |s, cx| {
@@ -843,21 +832,6 @@ impl Review {
                         }
                         menu
                     }),
-            )
-            .when(
-                self.selected.is_none() && self.selection_details.is_empty(),
-                |pane| {
-                    pane.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(rgb(crate::ui_theme::palette(cx).muted))
-                            .child(t("Commit details")),
-                    )
-                },
             )
             .child(
                 Scrollbar::vertical(&self.details_scroll)

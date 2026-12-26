@@ -717,7 +717,8 @@ impl Review {
         };
         v_flex()
             .id("branches-rail")
-            .w(px(28.))
+            .w(px(36.))
+            .items_center()
             .h_full()
             .flex_shrink_0()
             .bg(rgb(crate::ui_theme::palette(cx).panel))
@@ -727,7 +728,8 @@ impl Review {
                 Button::new("toggle-branches")
                     .ghost()
                     .small()
-                    .w(px(28.))
+                    .w(px(36.))
+                    .icon_size(px(16.))
                     .h(px(LOG_TOOLBAR_HEIGHT))
                     .icon(jb_icon(if self.branches_visible {
                         "left_dark.svg"

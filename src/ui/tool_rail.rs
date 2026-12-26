@@ -55,7 +55,7 @@ impl Review {
         }
         false
     }
-    pub(super) fn tool_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn tool_rail(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tools = self.tool_order.visible(self.comparison.is_some());
         let dragging = self.tool_drag.as_ref().filter(|d| d.active.get());
         let mut children = Vec::new();
@@ -65,6 +65,25 @@ impl Review {
             .filter(|t| dragging.is_none_or(|d| d.tool != *t))
             .collect();
         for index in 0..=visible.len() {
+            // Keep drag slots uniformly spaced. The visual separator only
+            // belongs to the resting stripe, never to its drop targets.
+            if dragging.is_none() && index == 1 && index < visible.len() {
+                children.push(
+                    div()
+                        .w(px(24.))
+                        .h(px(11.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(1.))
+                                .bg(rgb(crate::ui_theme::color(cx, 0x45474c, 0xced0d6))),
+                        )
+                        .into_any_element(),
+                );
+            }
             if dragging.is_some_and(|d| d.gap.get() == Some(index)) {
                 children.push(
                     div()
@@ -104,6 +123,17 @@ impl Review {
                         Button::new(tool.key())
                             .ghost()
                             .selected(selected)
+                            .when(selected, |button| {
+                                let focused = tool == Tool::Project
+                                    && self.project_view.as_ref().is_some_and(|view| {
+                                        view.read(cx).operation_path(window, cx).is_some()
+                                    });
+                                button.bg(rgb(if focused {
+                                    0x3574f0
+                                } else {
+                                    crate::ui_theme::color(cx, 0x3c3f45, 0xd4d7df)
+                                }))
+                            })
                             .w(px(32.))
                             .h(px(32.))
                             .flex_shrink_0()
@@ -143,6 +173,8 @@ impl Review {
             .id("tool-rail")
             .w(px(36.))
             .h_full()
+            .items_center()
+            .py(px(3.))
             .gap(px(4.))
             .children(children)
             .child(div().flex_1())
@@ -189,8 +221,8 @@ impl Review {
                 }
                 let gap = event.bounds.contains(&event.event.position).then(|| {
                     let count = s.tool_order.visible(s.comparison.is_some()).len();
-                    (((event.event.position.y - event.bounds.origin.y).as_f32() / 36.).floor()
-                        as usize)
+                    (((event.event.position.y - event.bounds.origin.y - px(3.)).as_f32() / 36.)
+                        .floor() as usize)
                         .min(count - 1)
                 });
                 if drag.gap.replace(gap) != gap {

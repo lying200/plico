@@ -931,7 +931,7 @@ impl Render for Review {
                 selected.reverse();
                 if !selected.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(selected.iter().map(|id| id.hash.as_str()).collect::<Vec<_>>().join(" "))); }
             }))
-            .child(TitleBar::new().pl_0().h(px(40.)).bg(rgb(crate::ui_theme::palette(cx).shell)).border_color(rgb(crate::ui_theme::palette(cx).shell)).child(self.toolbar(cx)))
+            .child(TitleBar::new().pl_0().h(px(43.)).bg(rgb(crate::ui_theme::palette(cx).shell)).border_color(rgb(crate::ui_theme::palette(cx).shell)).child(self.toolbar(cx)))
 
 
             .when_some(self.navigation_loading.clone(), |layout, name| layout.child(
@@ -946,8 +946,8 @@ impl Render for Review {
                         .on_click(cx.listener(|s, _, _, cx| { s.navigation_notice = None; cx.notify(); })))
             ))
             .child(
-                h_flex().flex_1().min_h_0().items_stretch().px(px(8.)).gap(px(6.)).bg(rgb(crate::ui_theme::palette(cx).shell))
-                    .child(self.tool_rail(cx))
+                h_flex().flex_1().min_h_0().items_stretch().pl(px(10.)).pr(px(8.)).gap(px(4.)).bg(rgb(crate::ui_theme::palette(cx).shell))
+                    .child(self.tool_rail(_window,cx))
                     .child(div().flex_1().min_w_0().h_full().child(v_resizable("git-tool-window-height").with_state(&self.git_tool_split)
                     .child(resizable_panel().size_range(px(160.)..px(4000.)).child(h_resizable("tool-windows-width").with_state(&self.tool_windows_width)
                     .child(resizable_panel().visible(self.local_visible || self.project_visible || self.stash_open || self.comparison_visible).flex_none().size(px(300.)).size_range(px(240.)..px(700.))
@@ -1022,7 +1022,11 @@ impl Render for Review {
                                                     .child(
                                                         resizable_panel()
                                                             .when(!self.local, |panel| {
-                                                                panel.size(if navigation_scale < 1. { px(200. * navigation_scale) } else { px(320.) })
+                                                                // MainFrame's changes splitter starts at 70/30. The
+                                                                // retained panel size takes precedence after a drag.
+                                                                let sidebar = if self.local_visible || self.project_visible || self.stash_open || self.comparison_visible { 300. } else { 0. };
+                                                                let available = _window.viewport_size().width.as_f32() - sidebar - 94. - if self.branches_visible { 200. } else { 0. };
+                                                                panel.size(if navigation_scale < 1. { px(200. * navigation_scale) } else { px((available * 0.3).clamp(200., 560.)) })
                                                             })
                                                             .size_range(px(200. * navigation_scale)..px(1400.))
                                                             .child(self.files(_window, cx)),
@@ -1058,7 +1062,7 @@ impl Render for Review {
             )
             .child(
                 h_flex()
-                    .h(px(20.))
+                    .h(px(31.))
                     .px_3()
                     .bg(rgb(crate::ui_theme::palette(cx).shell))
                     .text_size(px(12.)).line_height(px(16.))
@@ -1068,6 +1072,10 @@ impl Render for Review {
                     .gap_2()
                     .when(self.snapshot.as_ref().is_some_and(|s| s.shallow), |v| v.child(
                         div().min_w_0().truncate().child(t("Shallow repository · totals cover available history"))))
+                    .when(self.project_visible && self.error.is_none() && self.update_diagnostic.is_none() && self.sequence_diagnostic.is_none() && self.merged_branch.is_none() && self.deleted_branch.is_none() && self.status_text().is_none() && !self.status_busy(), |v| {
+                        let path = self.project_view.as_ref().and_then(|view| view.read(cx).operation_path(_window, cx)).unwrap_or_else(|| self.repo.path.clone());
+                        v.child(div().min_w_0().truncate().child(project_display_path(&path)))
+                    })
                     .child(div().flex_1())
             .when_some(self.error.clone().or_else(|| self.update_diagnostic.clone()).or_else(|| self.sequence_diagnostic.clone()), |v, error| v.child(h_flex().gap_2().min_w_0()
                 .child(div().text_color(rgb(if self.error.is_none() && self.update_diagnostic.is_some() && self.update_diagnostic_warning { crate::ui_theme::palette(cx).warning } else { crate::ui_theme::palette(cx).error })).child(t(if plico::git_error::is_ownership_error(&error) { "Repository access blocked" } else if self.error.is_none() && self.update_diagnostic.is_some() && self.update_diagnostic_warning { "Repositories skipped" } else { "Operation failed" })))

@@ -1,5 +1,11 @@
 //! Shared Islands presentation. No main-window state or Git operations.
-use gpui_kit::component::{Icon, h_flex, text::TextView, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    text::TextView,
+    v_flex,
+};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use plico::{
     git::{self, Area, Change},
@@ -99,21 +105,7 @@ pub(crate) fn project_avatar(path: &std::path::Path, size: f32) -> impl IntoElem
             })
             .unwrap_or_else(|| camel.to_uppercase())
     };
-    let palette = [
-        (0xce443c, 0xe77e41),
-        (0xe27237, 0xe8a83e),
-        (0x2dbcad, 0x35d6a4),
-        (0x3895e1, 0x51c5ea),
-        (0x7b75e8, 0x7d99eb),
-        (0x7854ad, 0x897ae6),
-        (0x8f4593, 0xb572e3),
-        (0xc840b9, 0xe074ae),
-        (0xd75370, 0xe96fa3),
-    ];
-    let seed = project_identity(path)
-        .encode_utf16()
-        .fold(0u32, |hash, c| hash.wrapping_mul(31).wrapping_add(c as u32));
-    let (start, end) = palette[seed as usize % palette.len()];
+    let (start, end) = project_badge_colors(path);
     // AvatarUtils.getNewUiFont uses its own Mono demi-bold face, independent
     // of the system UI font. Reserve a 10% inset and an explicit line box so
     // inherited UI line height cannot push the initials against the badge.
@@ -138,6 +130,59 @@ pub(crate) fn project_avatar(path: &std::path::Path, size: f32) -> impl IntoElem
             linear_color_stop(rgb(start), 1.),
         ))
         .child(initials)
+}
+
+fn project_badge_colors(path: &std::path::Path) -> (u32, u32) {
+    let palette = [
+        (0xce443c, 0xe77e41),
+        (0xe27237, 0xe8a83e),
+        (0x2dbcad, 0x35d6a4),
+        (0x3895e1, 0x51c5ea),
+        (0x7b75e8, 0x7d99eb),
+        (0x7854ad, 0x897ae6),
+        (0x8f4593, 0xb572e3),
+        (0xc840b9, 0xe074ae),
+        (0xd75370, 0xe96fa3),
+    ];
+    let seed = project_identity(path)
+        .encode_utf16()
+        .fold(0u32, |hash, c| hash.wrapping_mul(31).wrapping_add(c as u32));
+    palette[seed as usize % palette.len()]
+}
+
+/// Approximate IslandsGradientPainter with two GPU fills centered at the
+/// project widget, without allocating a window-sized texture.
+pub(crate) fn project_header_tint(path: &std::path::Path, cx: &App) -> impl IntoElement {
+    let accent = rgb(project_badge_colors(path).1);
+    let shell = rgb(crate::ui_theme::palette(cx).shell);
+    let tint = shell.blend(accent.opacity(if cx.theme().is_dark() { 0.21 } else { 0.13 }));
+    h_flex()
+        .absolute()
+        .left_0()
+        .top_0()
+        .h_full()
+        .w_full()
+        .child(div().h_full().w(px(112.)).bg(linear_gradient(
+            90.,
+            linear_color_stop(shell, 0.),
+            linear_color_stop(tint, 1.),
+        )))
+        .child(div().h_full().flex_1().max_w(px(630.)).bg(linear_gradient(
+            90.,
+            linear_color_stop(tint, 0.),
+            linear_color_stop(shell, 1.),
+        )))
+}
+
+pub(crate) fn log_toolbar_button(id: &'static str, icon: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .w(px(24.))
+        .h(px(24.))
+        .flex_shrink_0()
+        .icon_size(px(16.))
+        .icon(jb_icon(icon))
 }
 
 pub(crate) fn row_selection(focus: &FocusHandle, window: &Window, cx: &App) -> u32 {
@@ -180,7 +225,7 @@ pub(crate) fn tree_selection(color: u32) -> impl IntoElement {
 
 // Rebased MainFrame.setToolbarHeightReferent: all navigation panes start their
 // rows below the same toolbar band. Keep this independent of the top tab strip.
-pub(crate) const LOG_TOOLBAR_HEIGHT: f32 = 36.;
+pub(crate) const LOG_TOOLBAR_HEIGHT: f32 = 37.;
 
 // IntelliJ IDEA Islands Dark: themes/islands/IslandSchemeDark.xml.
 pub(crate) fn change_color(change: &Change, cx: &App) -> u32 {
@@ -481,13 +526,16 @@ pub(crate) fn text_row_height(minimum: f32, padding: f32, cx: &App) -> Pixels {
 pub(crate) fn tab_height(cx: &App) -> Pixels {
     text_row_height(28., 10., cx)
 }
+pub(crate) fn tab_strip_height(cx: &App) -> Pixels {
+    tab_height(cx) + px(13.)
+}
 pub(crate) fn islands_tab(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
     h_flex()
         .id(id)
         .h(tab_height(cx))
         .flex_shrink_0()
-        .px(px(8.))
-        .gap(px(6.))
+        .px(px(6.))
+        .gap(px(5.))
         .rounded(px(5.))
         .border_1()
         .border_color(transparent_black())

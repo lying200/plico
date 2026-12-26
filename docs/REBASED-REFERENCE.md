@@ -1,5 +1,44 @@
 # Rebased 源码对照入口
 
+## Islands 主窗口布局与 Git Log 浏览
+
+Windows Rebased 1.1.20（262.10968.SNAPSHOT），150% 独立桌面、深色英文，1398×998 逻辑像素。
+沿用下节 TreeReview 的单提交和未跟踪 zed 目录，无写操作。`artifacts/shell-islands/ref/` 中
+shell0 是项目树打开时，shell1 是隐藏项目树后的空选择，shell2 是选中提交，shell3 点选文件，
+sx6 点标题栏搜索后显示 search，Esc 返回日志（shell5），shell6 重开项目树，shell7 聚焦过滤输入框，
+shell8 回到提交。项目色在顶栏左侧渐隐，左右工具按钮居中，左栏有分隔，工具窗口获焦时高亮；
+标题栏约 43 高，页签带 41，筛选带 37，第一行从 y=121 开始，底栏约 31。
+未选提交时仅文件区显示提示，选中后上下分区展示目录、数量、提交与分支，右栏约占可用区三成。
+未验证弹窗其他搜索类别、错态、浅色和自定义项目颜色。首几图右下方有测试环境的 IDE 通知，详情以 shell5 为准。
+
+源码为 [Rebased ce76b45](https://github.com/detachhead/rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform)，
+不假定与安装包同版本。`platform-impl` 的 IslandsGradientPainter 按项目控件位置和项目颜色绘制渐变，
+MainToolbar、ProjectToolbarWidgetAction 按组排布按钮；SearchEverywhereAction 复用搜索入口；
+SquareStripeButtonLook 区分焦点、StripeButtonSeparator 绘制居中 24 像素线。
+ToolWindowHeader、TabContentLayout、IdeStatusBarImpl 分别管理分隔线、页签内边距及状态栏高度。
+`vcs-log/impl` 的 MainFrame 默认 70/30 分割，VcsLogComponents 分隔筛选与右端操作，
+VcsLogClassicFilterUi 组合文本与模式按钮，VcsLogChangesBrowser 与主工具栏等高，
+GraphCommitCellRenderer 依字体决定行高，CommitDetailsPanel 分组留白。
+本地映射到 ui.rs、ui_style、ui/chrome、tool_rail、log_history、log_branches、files。
+沿用 Plico 的项目配色与双 Shift 文件搜索、加载计数和分页，不补无对应能力的 IDE 按钮。
+首轮原貌见 `artifacts/shell-islands/before/` 的 00-start、selected、project。
+在同仓库重开 Rebased，选中提交点右端刷新（ref/sref1 → sref3），选择与文件树保留；
+未捕获短暂的忙碌帧。`RefreshLogAction.kt` 跳过正在刷新的日志，复用 Plico 的手动刷新入口。
+`VcsLogGraphTable.java` 的 updateDynamicColumnsWidth 先分配元数据再把剩余宽度交给提交，
+本地按可用宽度限制作者和日期列，避免窄栏下固定总宽将两列推到屏幕外。
+
+Windows 原生 Plico 同仓库、同 DPI 独立桌面，深色英文，2100×1500 物理像素。
+`artifacts/shell-islands/final/` 内 empty、selected、file、refreshed 验证单一空态提示、提交与文件
+选择、刷新保留文件。search、back 验证点击顶栏放大镜后输入框获焦，Esc 关闭并返回原选择；
+project、filter、return 验证项目栏、过滤框与提交焦点。narrow 是 1440×1080 物理像素下保留
+项目树的结果，作者截断，日期仍可见。`light/` 的 focused、narrow、search、back 另验中文浅色，
+未与同语言浅色 Rebased 逐像素比对。
+
+纵向采样提交选中底色（逻辑像素），Rebased 第一行 y=121、高 26，Plico 调整前 y=112，
+调整后 y=120、高 26。项目窗和分支栏关闭时右栏初始宽度从 320 调整为约 392，使用 30%、
+上下限及原拖动状态。保留差异包括项目色采用徽标色的线性渐变、无 IDE 右侧工具条、目录分隔符、
+图标、默认文件选择、字体和分页栏。仅验证主窗口浏览及关联入口，未覆盖全部弹窗、拖动与错误态。
+
 ## Project 目录连续展开与工具栏
 
 Windows Rebased 1.1.20（262.10968.SNAPSHOT），150% 独立桌面，临时 TreeReview

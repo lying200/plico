@@ -16541,3 +16541,84 @@ Plico 原生复测使用临时 TreeReview，截图在 `artifacts/settings-scale/
 错误消失。再次触发错误并取消后，`reopen.png` 显示 100%，`confirmed.png` 确认能正常关闭。
 再现失败（`retrying.png`）后移除占位目录，直接点确定，`success.png` 关闭弹窗，
 `saved.png` 重开显示 110%，与磁盘一致。未模拟磁盘空间耗尽。
+
+### 按需跳到声明
+
+Windows 原生 Rebased 1.1.20，150% DPI，独立桌面，Swing 事件。临时仓库
+DefinitionReview 使用本地 bare remote，main 干净，97972b5 → 70a9721，
+另加 29dbdf4 验证 XML。截图位于 `artifacts/definition/rebased/`。
+
+- `df7-0-0.png` 双击 main.rs，`df9-0-0.png` 为源码标签。悬停并 Ctrl 点击
+  double（`df11-0-0.png`、`df12-0-0.png`）仍在原行。光标放在 total 按 Ctrl+B，
+  `df15-0-0.png` 在标识符上方显示找不到声明的小提示。shared 也没有解析出目标。
+  `df26-0-0.png` 选择提交，双击 main.rs，在只读双栏右侧第 6 行重复操作
+  （`df28-0-0.png`、`df31-0-0.png`），提示相同，差异和左右版本保持不动。
+- 本机有 XML 解析支持。打开 example.xml（`df36-0-0.png`），点第 8 行 item，
+  Ctrl+B 从 `df43-0-0.png` 跳至第 3 行声明（`df44-0-0.png`），Ctrl+Alt+Left
+  后 `df46-0-0.png` 恢复第 8 行焦点。同一次操作没有打开重复标签。未在参考端
+  验证 Ctrl 点击成功、多目标弹窗和跨文件成功。Rust 高亮本身不提供符号解析。
+- 源码 ce76b45，platform/lang-impl/src/com/intellij/codeInsight/navigation 下，
+  actions/GotoDeclarationAction.kt 排除行号与虚拟空白，CtrlMouseHandler.kt 取消旧请求，
+  actions/GotoDeclarationOrUsageHandler2.kt 从当前光标解析，失败原地提示。
+  actions/GotoDeclarationOnlyHandler2.kt 单目标直接导航，多目标用带标题的编辑器旁
+  选择器，选择后再导航。
+- Plico 在 src/ui/definition.rs 协调焦点、请求和选择，复用 review_navigation.rs。
+  首期以 Tree-sitter 按需解析函数和类型，沿用项目排除规则，不接语言服务、用法查询
+  或全仓索引。历史左右侧按各自提交读取，跨文件使用只读快照，避免打开同名工作区版本。
+  XML 的 DTD 引用解析不在首期语言范围内。
+
+Windows 原生 Plico 开发构建，同一仓库、独立桌面、150% DPI、深色主题，
+截图位于 `artifacts/definition/plico/`。
+
+- `source.png`、`local.png`、`back.png` 记录 main.rs 第 5 行 Ctrl 点击 double、
+  在同一标签定位第 12 行、后退回第 5 行。第 6 行 total 按 Ctrl+B 打开 tools.rs
+  第 1 行（`cross.png`）。`candidates.png` 在 shared 旁列出签名、路径、行号，
+  方向键和 Enter 选择第二项（`selected.png`）。`miss.png` 在 unknown_name 上方
+  短暂提示，保留当前文件。候选沿用现有菜单样式，参考端仅有源码依据。
+- 历史双栏 `diffStill.png`、`splitLocal.png`、`splitBack.png` 和单栏
+  `unified.png`、`unifiedLocal.png`、`unifiedBack.png` 记录跳转和后退。
+  左侧导入 total 打开 97972b51 的 tools.rs（`leftHistory.png`），右侧调用和
+  单栏 Ctrl+B 打开 70a9721e，包含新增的 shared（`splitCross.png`、`key.png`）。
+  用带版本号的只读弹窗展示跨文件历史声明，Esc 关闭后继续审阅。此处与参考端
+  Rust 无解析能力的结果不同，未引入语言服务，解析入口在 src/definition.rs。
+  src/worktree_search/definitions.rs 按提交查找，单栏只读命中复用
+  vendor/gpui-component/src/diff 的选择和字节坐标。
+- 在同一仓库将 double(3) 改为 double(5)，函数体改为 n + n，未暂存。
+  从 Commit 双击 main.rs 切到可编辑单栏（`working.png`）。第 5 行删除和新增位置
+  分别跳到第 12 行，再后退到各自的第 5 行（`workingOld.png`、`workingOldBack.png`、
+  `workingNewCheck.png`、`workingNewBack.png`）。第 6 行 total 跨文件并返回
+  （`workingCross.png`、`workingCrossBack.png`）。返回后按一次右方向键确认焦点。
+  src/diff_tab.rs 等待单栏投影生成，src/unified_editing.rs 按侧别和源码行号还原位置。
+  测试后已恢复干净仓库。取消由 GPUI 回归覆盖，未实测跨屏、WSL 和长文件视口。
+  未对齐参考端的 Ctrl 悬停预览，未做逐像素验收。
+
+#### 编辑期间的定义跳转
+
+同一 Windows Rebased 1.1.20、独立桌面、150% DPI、干净的 DefinitionReview
+仓库，使用安全模式，截图在 `artifacts/definition/rebased/`。从 `ec4.png` 打开
+example.xml，Ctrl+B 在空白处提示无声明（`ec6.png`），在第 8 行 item 上跳到
+第 3 行（`ec7.png`）。在声明前按 Home、Enter（`ec8.png`），后退回原坐标
+第 8 行，此时该行已是 catalog（`ec9.png`）。重新从第 9 行触发，落在新的
+第 4 行（`ec12.png`）。撤销后再查又落在第 3 行（`ec14.png`、`ec15.png`）。
+查找复用原文件标签和编辑区，后退位置不是符号跟踪。已确认仓库恢复干净。
+
+对照 ce76b45 的 GotoDeclarationOrUsageHandler2.kt 从当前 caret 读取 offset，
+CtrlMouseHandler.kt 在上下文变化时取消旧计算。Plico 对应 src/ui/definition
+和 src/definition.rs，按当前编辑缓冲区查找，光标或内容变化后弃用过期结果。
+另参考 [VS Code 的定位请求](https://github.com/microsoft/vscode/blob/main/src/vs/editor/contrib/gotoSymbol/browser/goToCommands.ts)
+对文本和位置的校验，以及 [Tree-sitter JavaScript 的 tags 查询](https://github.com/tree-sitter/tree-sitter-javascript/blob/master/queries/tags.scm)
+对函数赋值和对象属性的识别。作用域和同名遮蔽使用保守判断，参考端未验证跨文件草稿和并发取消。
+
+Plico 同一独立桌面配置和测试仓库，在 main.rs 末尾增加参数同名的 callback，
+另加 zz.js 验证对象函数。实机截图在 `artifacts/definition/plico/`。
+
+- `editStart.png`、`localBefore.png`、`inserted.png`、`moved.png`、`movedBack.png`、
+  `undoJump.png` 记录从第 5 行跳至第 12 行，插入换行后重新查找定位到第 13 行，
+  后退回第 5 行，Ctrl+Z 后查找恢复第 12 行。历史仍按坐标恢复，未追踪随编辑移动的符号。
+- `shadow.png` 在 double 参数遮蔽同名函数时保留调用位置。对象属性值为箭头函数时，
+  `obj.png` 显示可选声明，`objProof.png`、`objReturn.png`、`objCancel.png` 分别
+  确认 Enter 定位、后退、Esc 取消后的编辑焦点（右方向键核对）。`moreTargets.png`
+  和 `second.png` 确认同名候选切换到第二个文件。测试后已还原临时仓库。
+- 未保存跨文件草稿、请求中替换源文本和移动光标、过期目标、候选截断由自动化测试覆盖。
+  语法树无法确认的半截声明不猜测，参数、局部绑定和成员检查仅覆盖常见语法，
+  不对复杂别名、解构或动态分派给出语义保证。

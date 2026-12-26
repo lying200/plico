@@ -4855,6 +4855,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "similar",
+ "tree-sitter",
  "ureq",
  "url",
  "windows-sys 0.61.2",

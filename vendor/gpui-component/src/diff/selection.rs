@@ -44,6 +44,13 @@ pub(crate) struct SelectionGeometry {
 }
 
 impl SelectionGeometry {
+    pub(super) fn source_at(&self, point: Point<Pixels>) -> Option<(usize, DiffSide, usize)> {
+        let run = self.runs.iter().find(|r| r.visible_bounds.contains(&point) && r.bounds.contains(&point))?;
+        let index = run.display_range.start + run.layout.index_for_position(point).ok()?;
+        let line = &run.document.lines(run.side)[run.line_ix];
+        Some((run.file, run.side, line.source().start + line.source_offset(index)))
+    }
+
     pub fn clear(&mut self) {
         self.runs.clear();
     }

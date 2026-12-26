@@ -495,6 +495,9 @@ impl EditableDiff {
             }
         });
     }
+    pub(crate) fn navigation_ready(&self) -> bool {
+        !self.unified_mode || self.unified.as_ref().is_some_and(|v| v.ready())
+    }
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if self.unified_mode {
             if let Some(v) = &self.unified {
@@ -523,6 +526,40 @@ impl EditableDiff {
             editor.read(cx).cursor_position().line as usize,
         )
     }
+    pub(crate) fn definition_editors(&self) -> Vec<(bool, Entity<EditorState>)> {
+        if self.unified_mode {
+            return self
+                .unified
+                .iter()
+                .map(|u| (false, u.editor.clone()))
+                .collect();
+        }
+        vec![
+            (true, self.original.clone()),
+            (false, self.modified.clone()),
+        ]
+    }
+    pub(crate) fn definition_text(
+        &mut self,
+        original: bool,
+        offset: usize,
+        cx: &App,
+    ) -> Option<(bool, String, usize, bool)> {
+        if self.unified_mode {
+            return self
+                .unified
+                .as_ref()?
+                .definition_text(&self.baseline, offset)
+                .map(|(side, text, index)| (side, text, index, true));
+        }
+        self.original_active = original;
+        let editor = if original {
+            &self.original
+        } else {
+            &self.modified
+        };
+        Some((original, editor.read(cx).text().to_string(), offset, false))
+    }
     pub fn restore_navigation_position(
         &mut self,
         original: bool,
@@ -530,6 +567,14 @@ impl EditableDiff {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.unified_mode
+            && let Some(view) = &self.unified
+        {
+            self.pending_reveal = None;
+            view.restore_source_line(original, line, window, cx);
+            cx.notify();
+            return;
+        }
         let editor = if original {
             &self.original
         } else {

@@ -267,6 +267,30 @@ impl UnifiedEditing {
         .flex_shrink_0()
     }
 
+    pub(crate) fn definition_text(
+        &self,
+        baseline: &str,
+        offset: usize,
+    ) -> Option<(bool, String, usize)> {
+        if !self.ready() {
+            return None;
+        }
+        let m = self.mapping.borrow();
+        if let Some(index) = m.projection.original_offset(offset) {
+            Some((
+                self.working_side != DiffSide::Original,
+                baseline.to_owned(),
+                index,
+            ))
+        } else {
+            let index = m.projection.working_range(offset..offset)?.start;
+            Some((
+                self.working_side == DiffSide::Original,
+                m.source.clone(),
+                index,
+            ))
+        }
+    }
     pub fn source_position(&self, baseline: &str, cx: &App) -> (bool, usize) {
         let offset = self.editor.read(cx).selected_range().end;
         let m = self.mapping.borrow();
@@ -286,6 +310,32 @@ impl UnifiedEditing {
             m.source[..offset].bytes().filter(|&c| c == b'\n').count(),
         )
     }
+    /// Both sides can have the same source line number at different display rows.
+    /// A fixed row must never be located through the working text's offsets.
+    pub fn restore_source_line(
+        &self,
+        original: bool,
+        line: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !self.ready() {
+            return;
+        }
+        let side = usize::from(!original);
+        let row = {
+            let m = self.mapping.borrow();
+            (0..)
+                .map_while(|i| m.projection.line_numbers(i))
+                .position(|numbers| numbers[side] == Some(line + 1))
+        };
+        if let Some(row) = row {
+            self.editor.update(cx, |e, cx| {
+                e.set_cursor_position(Position::new(row as u32, 0), window, cx)
+            });
+        }
+    }
+
     pub fn navigate_to(&self, line: usize, window: &mut Window, cx: &mut App) -> bool {
         let m = self.mapping.borrow();
         let source = if line == 0 {
@@ -399,6 +449,13 @@ mod tests {
         );
         cx.update(|window, cx| view.refresh(&make_file("local\nkeep\n"), window, cx));
         assert!(view.ready());
+        cx.update(|window, cx| {
+            for (side, line, row) in [(false, 0, 1), (true, 1, 2), (true, 0, 0)] {
+                view.restore_source_line(side, line, window, cx);
+                assert_eq!(display.read(cx).cursor_position().line, row);
+                assert_eq!(view.source_position(baseline, cx), (side, line));
+            }
+        });
         cx.update(|window, cx| source.update(cx, |e, cx| e.set_value("external\n", window, cx)));
         cx.update(|_, cx| view.invalidate_if_changed(cx));
         assert!(!view.ready());

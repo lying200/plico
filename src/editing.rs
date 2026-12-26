@@ -178,6 +178,9 @@ pub struct Editing {
 impl EventEmitter<Saved> for Editing {}
 impl EventEmitter<Reloaded> for Editing {}
 impl Editing {
+    pub(crate) fn draft_path(&self, root: &Path, cx: &App) -> Option<&Path> {
+        (self.root == root && self.pending(cx)).then_some(&self.path)
+    }
     pub fn comparison_text(&self, cx: &App) -> String {
         self.document
             .comparison_text(&self.editor.read(cx).text().to_string())

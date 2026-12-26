@@ -1,0 +1,259 @@
+extern crate gpui_kit as gpui;
+
+use super::*;
+use core::prelude::v1::test;
+use gpui::component::Root;
+use std::{fs, path::Path};
+
+fn repo(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("plico-definition-{name}-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["init", "--bare", "remote.git"]);
+    git(&root, &["remote", "add", "origin", "remote.git"]);
+    fs::write(
+        root.join("main.rs"),
+        "fn main() {\n    helper();\n    local();\n}\nfn local() {}\n",
+    )
+    .unwrap();
+    fs::write(root.join("工具.rs"), "// v1\npub fn helper() {}\n").unwrap();
+    git(&root, &["add", "main.rs", "工具.rs"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-m",
+            "Add definitions",
+        ],
+    );
+    root
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let mut cmd = std::process::Command::new("git");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
+    let output = cmd.current_dir(root).args(args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn historical_resolution_never_uses_working_files() {
+    let root = repo("snapshot");
+    let revision = git(&root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("工具.rs"), "fn changed() {}\n").unwrap();
+    fs::write(root.join("new.rs"), "fn helper() {}\n").unwrap();
+    let token = Cancel::default();
+    let request = Request {
+        root: root.clone(),
+        path: "main.rs".into(),
+        scope: Scope::Revision(revision.clone()),
+        text: fs::read_to_string(root.join("main.rs")).unwrap(),
+        offset: 18,
+        drafts: Default::default(),
+    };
+    let matches = lookup::resolve(request, &token).unwrap();
+    assert_eq!(matches.targets.len(), 1);
+    let target = &matches.targets[0];
+    assert_eq!(target.path, Path::new("工具.rs"));
+    assert_eq!(target.line, 1);
+    let text = lookup::snapshot(&root, &revision, &target.path, &token).unwrap();
+    assert!(text.contains("pub fn helper()"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn editor_case(
+    cx: &mut gpui::TestAppContext,
+    name: &str,
+    case: impl FnOnce(&mut gpui::VisualTestContext, Entity<Review>, Entity<EditorState>),
+) {
+    let root = repo(name);
+    cx.update(gpui::component::init);
+    cx.update(crate::ui::init);
+    let mut review = None;
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let view = cx.new(|cx| Review::new(root.clone(), 100, None, w, cx));
+        review = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let review = review.unwrap();
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        review.update(cx, |s, cx| {
+            s.navigate_project_file(root.clone(), "main.rs".into(), None, false, w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let _ = w.draw(cx);
+    });
+    cx.run_until_parked();
+    let editor = review.read_with(cx, |s, cx| {
+        s.file_tabs[0].read(cx).definition_editor().unwrap()
+    });
+    cx.update(|w, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_cursor_position(Position::new(2, 6), w, cx);
+            e.focus_handle(cx).focus(w, cx);
+        })
+    });
+    case(cx, review, editor);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn key_jump_back_and_cancel_restore_the_original_editor(cx: &mut gpui::TestAppContext) {
+    editor_case(cx, "focus", |cx, review, editor| {
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.cursor_position(), Position::new(4, 3))
+        });
+        cx.simulate_keystrokes("ctrl-alt-left");
+        cx.run_until_parked();
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.cursor_position(), Position::new(2, 6))
+        });
+        cx.update(|w, cx| {
+            review.update(cx, |s, cx| {
+                assert!(s.go_to_definition(None, w, cx));
+                assert!(s.dismiss_definition(cx));
+            })
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.cursor_position(), Position::new(2, 6))
+        });
+    });
+}
+
+#[gpui::test]
+fn late_lookup_cannot_override_cursor_or_replaced_text(cx: &mut gpui::TestAppContext) {
+    editor_case(cx, "late", |cx, review, editor| {
+        for replace in [false, true] {
+            let start = Position::new(2, 6);
+            let expected = if replace { start } else { Position::new(1, 6) };
+            cx.update(|w, cx| {
+                editor.update(cx, |e, cx| e.set_cursor_position(start, w, cx));
+                review.update(cx, |s, cx| assert!(s.go_to_definition(None, w, cx)));
+                // Same event loop turn: the background answer cannot have been delivered yet.
+                editor.update(cx, |e, cx| {
+                    if replace {
+                        e.set_value(
+                            "fn main() {\n    helper();\n    other();\n}\nfn other() {}\n",
+                            w,
+                            cx,
+                        );
+                    }
+                    e.set_cursor_position(expected, w, cx);
+                });
+            });
+            cx.run_until_parked();
+            editor.read_with(cx, |e, _| assert_eq!(e.cursor_position(), expected));
+        }
+    });
+}
+
+#[gpui::test]
+fn unsaved_insert_and_undo_recompute_definition_positions(cx: &mut gpui::TestAppContext) {
+    editor_case(cx, "undo", |cx, _, editor| {
+        let place = |cx: &mut gpui::VisualTestContext, line, column| {
+            cx.update(|w, cx| {
+                editor.update(cx, |e, cx| {
+                    e.set_cursor_position(Position::new(line, column), w, cx)
+                })
+            });
+        };
+        place(cx, 4, 0);
+        cx.simulate_input("\n");
+        for line in [5, 4] {
+            place(cx, 2, 6);
+            cx.simulate_keystrokes("ctrl-b");
+            cx.run_until_parked();
+            editor.read_with(cx, |e, _| {
+                assert_eq!(e.cursor_position(), Position::new(line, 3))
+            });
+            cx.simulate_keystrokes("ctrl-alt-left");
+            cx.run_until_parked();
+            editor.read_with(cx, |e, _| {
+                assert_eq!(e.cursor_position(), Position::new(2, 6))
+            });
+            if line == 5 {
+                cx.simulate_keystrokes("ctrl-z");
+                cx.run_until_parked();
+                editor.read_with(cx, |e, _| {
+                    assert_eq!(
+                        e.text().to_string(),
+                        "fn main() {\n    helper();\n    local();\n}\nfn local() {}\n"
+                    )
+                });
+            }
+        }
+    });
+}
+
+#[gpui::test]
+fn cross_file_uses_live_target_and_rejects_late_target_edits(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    editor_case(cx, "live", |cx, review, editor| {
+        let root = review.read_with(cx, |s, _| s.repo.path.clone());
+        let path = Path::new("工具.rs");
+        let original = fs::read(root.join(path)).unwrap();
+        let doc = cx.update(|w, cx| {
+            review.update(cx, |s, cx| {
+                s.documents.get_or_create(
+                    root.clone(),
+                    path.to_owned(),
+                    plico::file_document::Document::new(original.clone()).unwrap(),
+                    |text, cx| cx.new(|cx| EditorState::new(w, cx).default_value(text.to_owned())),
+                    cx,
+                )
+            })
+        });
+        let target = doc.read_with(cx, |d, _| d.editor.clone());
+        cx.update(|w, cx| {
+            editor.update(cx, |e, cx| {
+                e.set_cursor_position(Position::new(1, 6), w, cx)
+            });
+            review.update(cx, |s, cx| assert!(s.go_to_definition(None, w, cx)));
+            target.update(cx, |e, cx| {
+                e.replace_text_in_range(Some(0..0), "// 草稿\n", w, cx)
+            });
+        });
+        cx.run_until_parked();
+        review.read_with(cx, |s, _| {
+            assert_eq!(s.file_tabs.len(), 1);
+            assert_eq!(
+                s.definition.notice.map(|n| n.1),
+                Some("Declaration changed. Try again.")
+            );
+        });
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+        cx.run_until_parked();
+        review.read_with(cx, |s, cx| {
+            let tab = s.file_tabs[s.active_file_index().unwrap()].read(cx);
+            assert_eq!(tab.path, path);
+            assert_eq!(tab.definition_editor(), Some(target.clone()));
+            assert_eq!(target.read(cx).cursor_position(), Position::new(2, 7));
+        });
+        assert_eq!(fs::read(root.join(path)).unwrap(), original);
+        cx.simulate_keystrokes("ctrl-alt-left");
+        cx.run_until_parked();
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.cursor_position(), Position::new(1, 6))
+        });
+    });
+}

@@ -1817,9 +1817,14 @@ fn code_line(
         .capture_any_mouse_down({
             let state = code.state.clone();
             let position = position.clone();
-            move |event, _, cx| {
+            move |event, window, cx| {
                 if event.button == MouseButton::Left {
-                    state.update(cx, |state, _| state.set_source_position(position.clone()));
+                    state.update(cx, |state, cx| {
+                        state.set_source_position(position.clone(), event.position);
+                        if state.source_cursor().is_some() {
+                            state.focus_handle(cx).focus(window, cx);
+                        }
+                    });
                 }
             }
         })

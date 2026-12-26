@@ -91,6 +91,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_open_working_diff_can_be_a_definition_departure(cx: &mut gpui::TestAppContext) {
+        let change = plico::git::Change {
+            path: "main.rs".into(),
+            old_path: None,
+            status: "M".into(),
+            area: Area::Unstaged,
+        };
+        let target =
+            diff_target::Target::new(Repository::new("fixture"), None, change.clone()).unwrap();
+        let chain = diff_target::Chain::new(&target, &[change]).unwrap();
+        let tab = DiffTab::new(target.clone(), chain);
+        cx.update(|cx| {
+            assert!(Review::diff_review_place(&tab, true, cx).is_none());
+            let Some(Place::Diff { mut chain, .. }) = Review::diff_review_place(&tab, false, cx)
+            else {
+                panic!("missing working tab");
+            };
+            assert_eq!(chain.select(0).unwrap().identity(), target.identity());
+        });
+    }
+
+    #[gpui::test]
     fn review_shortcuts_restore_commit_diff_and_source_locations(cx: &mut gpui::TestAppContext) {
         let root = std::env::temp_dir().join(format!("plico-review-nav-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
@@ -462,13 +484,13 @@ impl Review {
     }
 
     fn diff_review_place(tab: &DiffTab, preview: bool, cx: &App) -> Option<Place> {
-        if tab.stash_origin.is_some() || tab.target.identity().area != Area::Commit {
+        if tab.stash_origin.is_some() || (preview && tab.target.identity().area != Area::Commit) {
             return None;
         }
         let (original, line) = tab.navigation_position(cx);
         Some(Place::Diff {
             target: tab.target.clone(),
-            chain: tab.fork_chain(&tab.target)?,
+            chain: tab.navigation_chain(),
             original,
             line,
             preview,

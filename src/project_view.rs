@@ -852,6 +852,15 @@ impl Drop for FileTab {
     }
 }
 impl FileTab {
+    pub(crate) fn definition_editor(&self) -> Option<Entity<EditorState>> {
+        if self.history
+            || (crate::markdown_preview::supported(&self.path)
+                && self.markdown_mode == crate::markdown_preview::Mode::Preview)
+        {
+            return None;
+        }
+        self.viewer.clone()
+    }
     pub fn root(&self) -> &std::path::Path {
         &self.root
     }

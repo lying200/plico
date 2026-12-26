@@ -37,6 +37,8 @@ Plico 面向想快速看提交、同事的改动和 AI 生成代码的人：参�
 
 常用快捷键：`Ctrl+O` 打开仓库，`Ctrl+S` 保存，`Ctrl+F5` 刷新，`F4` 跳转源码，`F7` / `Shift+F7` 切换差异，`Ctrl+F4` 关闭文件 Tab。
 
+在源码或 Diff 中按住 `Ctrl` 点击函数名或类型名，也可以把光标放在名称上按 `Ctrl+B`。同名声明可用上下方向键选择，按 `Enter` 打开。用 `Ctrl+Alt+←` 后退，历史版本的只读声明窗口也可按 `Esc` 关闭。
+
 更多操作说明见 [Windows 使用说明](docs/WINDOWS-PREVIEW.txt)。
 
 ## 预览版边界

@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+pub mod definitions;
 pub mod exclusions;
 mod humps;
 mod names;

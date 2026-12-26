@@ -28,6 +28,10 @@ pub struct StashOrigin {
 pub struct FileChanged(pub Target);
 impl EventEmitter<FileChanged> for DiffTab {}
 pub type SourceCallback = std::rc::Rc<dyn Fn((Target, bool, usize), &mut Window, &mut App)>;
+pub(crate) enum DefinitionSurface {
+    Editor(Entity<crate::editable_diff::EditableDiff>),
+    Viewer(Entity<DiffState>),
+}
 pub struct DiffTab {
     pub commit_scope: Option<Entity<crate::commit_scope::Scope>>,
     pub documents: crate::editing::Documents,
@@ -311,6 +315,11 @@ impl DiffTab {
     }
     pub fn fork_chain(&self, target: &Target) -> Option<Chain> {
         self.chain.fork_for(target)
+    }
+    /// History reopens this very tab, including its existing index. Sharing a
+    /// live file list with a different target via fork_for remains forbidden.
+    pub(crate) fn navigation_chain(&self) -> Chain {
+        self.chain.clone()
     }
     pub fn deactivate(&mut self, cx: &mut Context<Self>) {
         self.disk_task = Task::ready(());
@@ -636,6 +645,19 @@ impl DiffTab {
         let (original, line) = self.navigation_position(cx);
         Some((self.target.clone(), original, line))
     }
+    pub(crate) fn definition_surface(&self) -> Option<DefinitionSurface> {
+        if self.loading
+            || self.error.is_some()
+            || self.unavailable.is_some()
+            || self.stash_origin.is_some()
+        {
+            return None;
+        }
+        self.editable
+            .clone()
+            .map(DefinitionSurface::Editor)
+            .or_else(|| self.viewer.clone().map(DefinitionSurface::Viewer))
+    }
     pub fn navigation_position(&self, cx: &App) -> (bool, usize) {
         if let Some(position) = self.pending_history_position {
             return position;
@@ -820,7 +842,15 @@ impl Render for DiffTab {
                 v.set_unified(self.preferred_mode == DiffMode::Unified, window, cx);
             });
         }
-        if !self.loading {
+        // The editable unified projection is built by Compared after the file loads.
+        // Keep focus on the tab and retain Back's position until that editor exists.
+        let navigation_ready = !self.loading
+            && (self.pending_history_position.is_none()
+                || self
+                    .editable
+                    .as_ref()
+                    .is_none_or(|view| view.read(cx).navigation_ready()));
+        if navigation_ready {
             if let Some(first) = self.pending_navigation {
                 let focused = window.focused(cx);
                 if let Some(editable) = &self.editable {
@@ -836,7 +866,7 @@ impl Render for DiffTab {
                 }
             }
         }
-        if !self.loading
+        if navigation_ready
             && self
                 .loading_focus
                 .as_ref()
@@ -844,7 +874,7 @@ impl Render for DiffTab {
         {
             self.focus_viewer(window, cx);
         }
-        if !self.loading {
+        if navigation_ready {
             if let Some((original, line)) = self.pending_history_position.take() {
                 if let Some(editable) = &self.editable {
                     editable.update(cx, |v, cx| {

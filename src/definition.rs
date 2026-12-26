@@ -1,0 +1,525 @@
+//! Short-lived syntax queries over one editor snapshot and a bounded set of candidate files.
+#[cfg(test)]
+mod tests;
+use crate::project_view::file_language;
+use gpui_kit::component::Rope;
+use gpui_kit::component::highlighter::LanguageRegistry;
+use plico::{
+    combined_changes,
+    git::{Cancel, Repository},
+    project_files::{Content, Project},
+    worktree_search,
+};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tree_sitter::{Node, Parser, Tree};
+
+const MAX_FILES: usize = 64;
+const MAX_BYTES: usize = 12 * 1024 * 1024;
+const MAX_TARGETS: usize = 60;
+const MAX_SOURCE: usize = 2 * 1024 * 1024;
+pub const NONE: &str = "Cannot find declaration to go to";
+pub const LIMITED: &str = "Too many possible declarations. Narrow the project search scope.";
+pub const FAILED: &str = "Could not read definitions in this project";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Working,
+    Revision(String),
+    // Index, conflict or other snapshots with no unambiguous repository revision.
+    Buffer,
+}
+
+pub type Drafts = Arc<HashMap<PathBuf, Rope>>;
+
+pub struct Request {
+    pub root: PathBuf,
+    pub path: PathBuf,
+    pub scope: Scope,
+    pub text: String,
+    pub offset: usize,
+    pub drafts: Drafts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub path: PathBuf,
+    pub line: u32,
+    pub column: u32,
+    pub signature: String,
+    scoped: bool,
+}
+
+pub struct Matches {
+    pub targets: Vec<Target>,
+    pub choose: bool,
+    pub incomplete: bool,
+}
+
+fn family(language: &str) -> &str {
+    match language {
+        "typescript" | "tsx" | "javascript" => "javascript",
+        "c" | "cpp" => "cpp",
+        "kotlin" | "java" => "java",
+        _ => language,
+    }
+}
+
+fn parse(language: &str, text: &str) -> Option<Tree> {
+    if text.len() > MAX_SOURCE {
+        return None;
+    }
+    let grammar = LanguageRegistry::singleton().language(language)?.language?;
+    let mut parser = Parser::new();
+    parser.set_language(&grammar).ok()?;
+    parser.parse(text, None)
+}
+
+fn identifier(node: Node<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "identifier"
+            | "type_identifier"
+            | "field_identifier"
+            | "simple_identifier"
+            | "constant"
+            | "name"
+            | "property_identifier"
+            | "namespace_identifier"
+    )
+}
+
+fn symbol<'a>(tree: &'a Tree, text: &'a str, offset: usize) -> Option<(Node<'a>, &'a str)> {
+    if !text.is_char_boundary(offset) {
+        return None;
+    }
+    for pos in [Some(offset), offset.checked_sub(1)].into_iter().flatten() {
+        if pos >= text.len() {
+            continue;
+        }
+        let Some(node) = tree.root_node().descendant_for_byte_range(pos, pos + 1) else {
+            continue;
+        };
+        if !identifier(node) {
+            continue;
+        }
+        let word = text.get(node.byte_range())?;
+        if word.len() > 256 || !word.chars().any(|c| c == '_' || c.is_alphabetic()) {
+            continue;
+        }
+        let mut parent = node.parent();
+        while let Some(p) = parent {
+            if p.kind().contains("comment")
+                || matches!(
+                    p.kind(),
+                    "string"
+                        | "string_literal"
+                        | "string_content"
+                        | "raw_string_literal"
+                        | "interpreted_string_literal"
+                        | "char_literal"
+                )
+            {
+                return None;
+            }
+            parent = p.parent();
+        }
+        return Some((node, word));
+    }
+    None
+}
+
+fn declaration(node: Node<'_>) -> Option<Node<'_>> {
+    match node.kind() {
+        "function_item"
+        | "generator_function_declaration"
+        | "method_signature"
+        | "function_declaration"
+        | "function_definition"
+        | "function_signature_item"
+        | "method_declaration"
+        | "method_definition"
+        | "method"
+        | "singleton_method"
+        | "function_signature"
+        | "class_declaration"
+        | "class_definition"
+        | "class_specifier"
+        | "class"
+        | "abstract_class_declaration"
+        | "interface_declaration"
+        | "trait_item"
+        | "trait_declaration"
+        | "struct_item"
+        | "struct_specifier"
+        | "struct_declaration"
+        | "enum_item"
+        | "enum_specifier"
+        | "enum_declaration"
+        | "record_declaration"
+        | "object_declaration"
+        | "type_item"
+        | "type_alias_declaration"
+        | "type_spec"
+        | "type_alias"
+        | "union_item"
+        | "type_definition" => {
+            if let Some(name) = node.child_by_field_name("name") {
+                return Some(name);
+            }
+            if let Some(mut d) = node.child_by_field_name("declarator") {
+                while let Some(child) = d.child_by_field_name("declarator") {
+                    d = child
+                }
+                return Some(d.child_by_field_name("name").unwrap_or(d));
+            }
+            let mut walk = node.walk();
+            node.named_children(&mut walk)
+                .find(|child| identifier(*child))
+        }
+        "variable_declarator"
+        | "pair"
+        | "field_definition"
+        | "public_field_definition"
+        | "assignment_expression" => {
+            let (name_field, value_field) = match node.kind() {
+                "assignment_expression" => ("left", "right"),
+                "pair" => ("key", "value"),
+                "field_definition" => ("property", "value"),
+                _ => ("name", "value"),
+            };
+            if !matches!(
+                node.child_by_field_name(value_field)?.kind(),
+                "arrow_function" | "function_expression" | "generator_function"
+            ) {
+                return None;
+            }
+            let name = node.child_by_field_name(name_field)?;
+            if name.kind() == "member_expression" {
+                name.child_by_field_name("property")
+            } else {
+                Some(name)
+            }
+        }
+        _ => None,
+    }
+}
+
+// Only a file-level declaration is safe to use from outside its enclosing
+// function or type without type information.
+fn scoped(mut node: Node<'_>, caller: Option<usize>) -> bool {
+    while let Some(parent) = node.parent() {
+        if matches!(
+            parent.kind(),
+            "block"
+                | "statement_block"
+                | "class_body"
+                | "impl_item"
+                | "trait_item"
+                | "mod_item"
+                | "object"
+                | "interface_body"
+                | "function_body"
+                | "namespace_definition"
+                | "declaration_list"
+                | "class_definition"
+        ) {
+            return !caller.is_some_and(|offset| parent.byte_range().contains(&offset));
+        }
+        node = parent;
+    }
+    false
+}
+
+// Check only bindings on the path to the call. A parameter in a sibling
+// function must not disable ordinary local jumps.
+fn shadowed(mut node: Node<'_>, text: &str, word: &str) -> bool {
+    let binds = |n: Node<'_>| {
+        let name = n
+            .child_by_field_name("pattern")
+            .or_else(|| n.child_by_field_name("name"))
+            .or_else(|| n.child_by_field_name("left"))
+            .unwrap_or(n);
+        text.get(name.byte_range()) == Some(word)
+    };
+    while let Some(parent) = node.parent() {
+        if let Some(params) = parent.child_by_field_name("parameters") {
+            let mut cursor = params.walk();
+            if params.named_children(&mut cursor).any(binds) {
+                return true;
+            }
+        }
+        if matches!(
+            parent.kind(),
+            "block" | "statement_block" | "function_body" | "program" | "module"
+        ) {
+            let mut cursor = parent.walk();
+            for statement in parent
+                .named_children(&mut cursor)
+                .take_while(|s| s.start_byte() < node.start_byte())
+            {
+                match statement.kind() {
+                    "let_declaration" | "short_var_declaration" if binds(statement) => return true,
+                    "lexical_declaration" | "variable_declaration" => {
+                        let mut cursor = statement.walk();
+                        if statement
+                            .named_children(&mut cursor)
+                            .any(|n| binds(n) && declaration(n).is_none())
+                        {
+                            return true;
+                        }
+                    }
+                    "expression_statement"
+                        if statement
+                            .named_child(0)
+                            .is_some_and(|n| n.kind() == "assignment" && binds(n)) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        node = parent;
+    }
+    false
+}
+
+fn scan(
+    tree: &Tree,
+    path: &Path,
+    text: &str,
+    word: &str,
+    caller: Option<usize>,
+    out: &mut Vec<Target>,
+    cancel: &Cancel,
+) {
+    let mut cursor = tree.walk();
+    loop {
+        if cancel.cancelled() || out.len() >= MAX_TARGETS {
+            return;
+        }
+        let node = cursor.node();
+        if let Some(name) = declaration(node)
+            && text.get(name.byte_range()) == Some(word)
+            && !name.is_error()
+        {
+            let start = name.start_byte();
+            let col = name.start_position().column;
+            let signature = text[node.start_byte()..node.end_byte()]
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches('{')
+                .trim_end();
+            out.push(Target {
+                scoped: scoped(node, caller),
+                path: path.to_owned(),
+                line: name.start_position().row as u32,
+                column: text[start - col..start].chars().count() as u32,
+                signature: signature.chars().take(115).collect(),
+            });
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
+}
+
+pub fn snapshot(root: &Path, revision: &str, path: &Path, cancel: &Cancel) -> Option<String> {
+    let change = combined_changes::Change {
+        before: None,
+        after: Some(combined_changes::Revision {
+            revision: revision.into(),
+            path: path.to_owned(),
+        }),
+    };
+    combined_changes::read_contents(&Repository::new(root.to_owned()), &change, cancel)
+        .ok()?
+        .after
+}
+
+fn candidates(
+    q: &Request,
+    word: &str,
+    cancel: &Cancel,
+) -> Result<(Vec<PathBuf>, bool), &'static str> {
+    match &q.scope {
+        Scope::Buffer => Ok((vec![], false)),
+        Scope::Revision(id) => {
+            worktree_search::definitions::revision_candidates(&q.root, id, word, cancel)
+                .map(|v| (v, false))
+                .map_err(|_| FAILED)
+        }
+        Scope::Working => {
+            let mut options = worktree_search::Options::default();
+            options.case_sensitive = true;
+            let mask = match family(file_language(&q.path)) {
+                "rust" => "*.rs",
+                "java" => "*.java,*.kt,*.kts",
+                "javascript" => "*.ts,*.tsx,*.js,*.jsx,*.mjs,*.cjs,*.mts,*.cts",
+                "cpp" => "*.c,*.h,*.hpp,*.cc,*.cpp,*.cxx,*.hh,*.hxx",
+                "csharp" => "*.cs,*.csx",
+                "go" => "*.go",
+                "python" => "*.py,*.pyi,*.pyw",
+                _ => "*",
+            };
+            let options = options.mask(mask).map_err(|_| FAILED)?;
+            let results = worktree_search::search_with(&q.root, word, "", &options, cancel)
+                .map_err(|_| FAILED)?;
+            let mut paths: Vec<_> = results.hits.into_iter().map(|h| h.path).collect();
+            // Open documents override disk even after all mentions were removed.
+            // Only materialize a draft once a cross-file lookup is necessary.
+            let mut budget = MAX_BYTES;
+            for (path, text) in q.drafts.iter() {
+                if cancel.cancelled() {
+                    return Err(NONE);
+                }
+                if family(file_language(path)) != family(file_language(&q.path))
+                    || paths.contains(path)
+                    || !worktree_search::definitions::allows_draft(&q.root, path, cancel)
+                        .map_err(|_| FAILED)?
+                {
+                    continue;
+                }
+                budget = budget.checked_sub(text.len()).ok_or(LIMITED)?;
+                if text.to_string().contains(word) {
+                    paths.push(path.clone())
+                }
+            }
+            Ok((paths, results.truncated))
+        }
+    }
+}
+
+// A module name is a ranking hint only. It cannot disambiguate overloads.
+fn preferred(path: &Path, imports: &[&str]) -> bool {
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    imports.iter().any(|line| {
+        line.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|s| s == stem)
+    })
+}
+
+pub fn resolve(q: Request, cancel: &Cancel) -> Result<Matches, &'static str> {
+    if cancel.cancelled() {
+        return Err(NONE);
+    }
+    let lang = file_language(&q.path);
+    let tree = parse(lang, &q.text).ok_or(NONE)?;
+    let (node, word) = symbol(&tree, &q.text, q.offset).ok_or(NONE)?;
+    let prefix = q.text[..node.start_byte()].trim_end();
+    let member = prefix.ends_with('.') || prefix.ends_with("->");
+    let qualifier = prefix.strip_suffix("::").map(|path| {
+        path.trim_end()
+            .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or_default()
+    });
+    let qualified = member || qualifier.is_some();
+    if !qualified && shadowed(node, &q.text, word) {
+        return Err(NONE);
+    }
+    let mut targets = vec![];
+    scan(
+        &tree,
+        &q.path,
+        &q.text,
+        word,
+        Some(node.start_byte()),
+        &mut targets,
+        cancel,
+    );
+    let imports: Vec<_> = q
+        .text
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            (line.starts_with("import ")
+                || line.starts_with("use ")
+                || line.starts_with("from ")
+                || line.starts_with("pub use "))
+                && line.contains(word)
+        })
+        .take(16)
+        .collect();
+    if targets.iter().any(|target| !target.scoped) && !qualified && imports.is_empty() {
+        return Ok(Matches {
+            choose: targets.len() != 1,
+            incomplete: targets.len() == MAX_TARGETS,
+            targets,
+        });
+    }
+    let (mut paths, mut incomplete) = candidates(&q, word, cancel)?;
+    paths.retain(|path| *path != q.path && family(file_language(path)) == family(lang));
+    paths.sort_unstable();
+    paths.dedup();
+    paths.sort_by_key(|path| (!preferred(path, &imports), path.parent() != q.path.parent()));
+    incomplete |= paths.len() > MAX_FILES;
+    let project = if q.scope == Scope::Working && !paths.is_empty() {
+        Some(Project::new(&q.root).map_err(|_| FAILED)?)
+    } else {
+        None
+    };
+    let mut total = 0;
+    for path in paths.into_iter().take(MAX_FILES) {
+        if cancel.cancelled() {
+            return Err(NONE);
+        }
+        let text =
+            match &q.scope {
+                Scope::Working => q.drafts.get(&path).map(ToString::to_string).or_else(|| {
+                    match project.as_ref()?.read(&path, cancel).ok()? {
+                        Content::Text(text) => Some(text),
+                        _ => None,
+                    }
+                }),
+                Scope::Revision(id) => snapshot(&q.root, id, &path, cancel),
+                Scope::Buffer => None,
+            };
+        let Some(text) = text else {
+            incomplete = true;
+            continue;
+        };
+        total += text.len();
+        if total > MAX_BYTES {
+            incomplete = true;
+            break;
+        }
+        let Some(other) = parse(file_language(&path), &text) else {
+            incomplete = true;
+            continue;
+        };
+        scan(&other, &path, &text, word, None, &mut targets, cancel);
+        if targets.len() == MAX_TARGETS {
+            incomplete = true;
+            break;
+        }
+    }
+    if targets.is_empty() {
+        return Err(if incomplete { LIMITED } else { NONE });
+    }
+    Ok(Matches {
+        choose: incomplete
+            || member
+            || targets.len() != 1
+            || targets[0].scoped
+            || qualifier.is_some_and(|module| {
+                targets[0].path.file_stem().and_then(|s| s.to_str()) != Some(module)
+            })
+            || (!imports.is_empty() && !preferred(&targets[0].path, &imports)),
+        targets,
+        incomplete,
+    })
+}

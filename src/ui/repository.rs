@@ -181,6 +181,7 @@ impl Review {
             return;
         }
         self.source_token.cancel();
+        self.dismiss_definition(cx);
         self.source_generation += 1;
         self.source_task = Task::ready(());
         self.recent_recorded = false;

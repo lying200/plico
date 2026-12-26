@@ -1021,6 +1021,16 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "New upstream" => "新上游",
         "Apply" => "应用",
         "Unsaved Changes" => "未保存的更改",
+        "Cannot find declaration to go to" => "找不到可跳转的声明",
+        "Choose Declaration" => "选择声明",
+        "Choose Declaration (partial results)" => "选择声明（部分结果）",
+        "Too many possible declarations. Narrow the project search scope." => {
+            "可能的声明过多，请缩小项目搜索范围。"
+        }
+        "Could not read definitions in this project" => "无法读取此项目中的定义",
+        "Looking for declaration…" => "正在查找声明…",
+        "Declaration changed. Try again." => "声明已变更，请重新查找。",
+        "Read-only declaration" => "只读声明",
         "Don't Save" => "不保存",
         "Previous" => "上一页",
         "Next" => "下一页",

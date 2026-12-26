@@ -10,6 +10,7 @@ mod checkout;
 mod chrome;
 mod clone;
 mod conflicts;
+mod definition;
 mod editor_tabs;
 mod files;
 mod files_menu;
@@ -229,6 +230,7 @@ pub struct Review {
     source_task: Task<()>,
     source_token: Cancel,
     source_generation: u64,
+    definition: definition::State,
     adjacent_task: Task<()>,
     adjacent_token: Cancel,
     adjacent_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
@@ -442,6 +444,7 @@ impl Review {
             source_task: Task::ready(()),
             source_token: Cancel::default(),
             source_generation: 0,
+            definition: Default::default(),
             adjacent_task: Task::ready(()),
             adjacent_token: Cancel::default(),
             adjacent_menu: None,
@@ -834,6 +837,13 @@ impl Render for Review {
             .on_modifiers_changed(cx.listener(Self::shift_changed))
             .capture_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, w, cx| {
                 s.shift_taps = Default::default();
+                s.dismiss_definition(cx);
+                if event.button == MouseButton::Left && event.modifiers.control && !event.modifiers.alt
+                    && !event.modifiers.shift && s.go_to_definition(Some(event.position),w,cx) {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if s.main_menu_expanded
                     && s.main_menu_popup.is_none()
                     && (event.position.y > px(40.) || event.position.x > px(240.))
@@ -850,6 +860,14 @@ impl Render for Review {
             }))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.shift_taps = Default::default();
+                let mods = event.keystroke.modifiers;
+                let dismissed = s.dismiss_definition(cx);
+                if (dismissed && event.keystroke.key == "escape")
+                    || (event.keystroke.key == "b" && mods.control && !mods.alt && !mods.shift && s.go_to_definition(None,w,cx)) {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" {
                     if s.main_menu_expanded && s.main_menu_popup.is_none() {
                         s.close_main_menu(cx);
@@ -1113,6 +1131,7 @@ impl Render for Review {
             .when(self.operation.can_cancel(), |v| v.child(Button::new("cancel-fetch").ghost().xsmall().label(t("Cancel"))
                 .on_click(cx.listener(|s, _, _, _| { s.operation.request_cancel(); })))),
             )
+            .children(self.definition.hint(cx))
             .when_some(self.adjacent_menu.clone(), |v, menu| v.child(deferred(anchored()
                 .position(self.adjacent_position).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(100)))
             .into_any_element()

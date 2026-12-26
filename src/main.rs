@@ -9,6 +9,7 @@ mod compare_view;
 mod containing_branches;
 mod date_dialog;
 mod define_remote_dialog;
+mod definition;
 mod dialog_style;
 mod diff_path_title;
 mod diff_picker;

@@ -235,6 +235,7 @@ pub struct DiffState {
     geometry: Rc<RefCell<SelectionGeometry>>,
     selected_lines: Option<DiffLineRange>,
     source_position: Option<DiffLinePosition>,
+    source_click: Option<(usize, DiffSide, usize)>,
     selection_anchor: Option<DiffLinePosition>,
     selection_cursor: Option<DiffLinePosition>,
     selecting: bool,
@@ -381,6 +382,7 @@ impl DiffState {
             geometry,
             selected_lines: None,
             source_position: None,
+            source_click: None,
             selection_anchor: None,
             selection_cursor: None,
             selecting: false,
@@ -589,12 +591,28 @@ impl DiffState {
     pub fn is_three_way(&self) -> bool { self.three_way.is_some() }
     pub(crate) fn three_tints(&self) -> Option<Rc<[Vec<Option<DiffTint>>; 3]>> { self.three_tints.clone() }
 
+    /// Resolve a code click without changing the current selection or consuming a multi-click.
+    pub fn source_at_point(&self, point: gpui::Point<Pixels>) -> Option<(usize, DiffSide, usize)> {
+        self.geometry.borrow().source_at(point)
+    }
+
+    /// Empty text selections are discarded on mouse-up. Keep the clicked byte
+    /// while the same source row is active so keyboard navigation still works.
+    pub fn source_cursor(&self) -> Option<(usize, DiffSide, usize)> {
+        let (file, side, offset) = self.source_click?;
+        let doc = self.files.get(file)?;
+        let ix = doc.lines(side).partition_point(|line| line.source().start <= offset).checked_sub(1)?;
+        let row = self.source_position.as_ref()?;
+        (row.side() == side && row.line() == doc.line_number(side, ix)).then_some((file, side, offset))
+    }
+
     /// Most recent source pointer or gutter position, retained across toolbar focus.
     pub fn source_position(&self) -> Option<DiffLinePosition> {
         self.source_position.clone().or_else(|| self.selection_cursor.clone())
     }
 
-    pub(crate) fn set_source_position(&mut self, position: DiffLinePosition) {
+    pub(crate) fn set_source_position(&mut self, position: DiffLinePosition, point: gpui::Point<Pixels>) {
+        self.source_click = self.source_at_point(point);
         self.source_position = Some(position);
     }
 
@@ -687,6 +705,7 @@ impl DiffState {
         self.selection.set_fallback_copy_text("", cx);
         self.selected_lines = None;
         self.source_position = None;
+        self.source_click = None;
         self.selection_anchor = None;
         self.selection_cursor = None;
         self.selecting = false;

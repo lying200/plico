@@ -10,7 +10,7 @@ struct Zoom {
 }
 impl Global for Zoom {}
 
-fn percent(cx: &App) -> u16 {
+pub(super) fn percent(cx: &App) -> u16 {
     cx.try_global::<Zoom>().map_or(100, |zoom| zoom.percent)
 }
 
@@ -249,24 +249,15 @@ mod window_tests {
                 error: None,
             })
         });
-        let mut reviews = Vec::new();
-        for _ in 0..2 {
-            let (_, window) = cx.add_window_view(|w, cx| {
-                let view = cx.new(|cx| Review::new(PathBuf::new(), 100, None, w, cx));
-                reviews.push(view.clone());
-                Root::new(view, w, cx)
-            });
-            window.update(|w, cx| {
-                reviews
-                    .last()
-                    .unwrap()
-                    .update(cx, |s, cx| s.open_settings(w, cx));
-            });
-            window.run_until_parked();
-            window.update(|w, cx| assert!(w.has_active_dialog(cx)));
-        }
+        let mut first = None;
+        let (_, window) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Review::new(PathBuf::new(), 100, None, w, cx));
+            first = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let first = first.unwrap();
+        window.update(|w, cx| first.update(cx, |s, cx| s.open_settings(w, cx)));
         let fonts = cx.update(|cx| crate::ui_font::Preferences::current(cx));
-        // Publish the same change as a successful save without writing user settings.
         cx.update(|cx| {
             cx.set_global(Zoom {
                 percent: 125,
@@ -275,11 +266,26 @@ mod window_tests {
         });
         cx.run_until_parked();
         cx.update(|cx| {
-            for view in &reviews {
-                let draft = view.read(cx).settings_draft.as_ref().unwrap();
+            let draft = first.read(cx).settings_draft.as_ref().unwrap();
+            assert_eq!(draft.zoom_input.read(cx).value().as_ref(), "125%");
+        });
+        let mut second = None;
+        let (_, window) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Review::new(PathBuf::new(), 100, None, w, cx));
+            second = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        window.update(|w, cx| {
+            let second = second.unwrap();
+            second.update(cx, |s, cx| {
+                s.repo = Repository::new(std::env::temp_dir());
+                s.open_settings(w, cx);
+                let draft = s.settings_draft.as_ref().unwrap();
                 assert_eq!(draft.zoom_input.read(cx).value().as_ref(), "125%");
-                view.update(cx, |view, cx| view.close_settings(cx));
-            }
+                s.close_settings(cx);
+                w.close_dialog(cx);
+            });
+            assert!(!first.read(cx).settings_open);
             assert_eq!(percent(cx), 125);
             assert_eq!(crate::ui_font::Preferences::current(cx), fonts);
         });

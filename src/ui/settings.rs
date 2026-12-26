@@ -1,6 +1,10 @@
 //! Main-window settings coordination.
 //! Private implementation; shared lifecycle state remains owned by Review.
 use super::*;
+mod switching;
+
+struct FilePreview(bool);
+impl Global for FilePreview {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -39,6 +43,7 @@ const GROUPS: [(&str, &[(Page, &str)]); 3] = [
 ];
 
 pub(super) struct SettingsDraft {
+    switching: bool,
     collapsed: [bool; GROUPS.len()],
     #[cfg(windows)]
     pub(super) zoom_input: Entity<InputState>,
@@ -96,11 +101,61 @@ impl Review {
             self.apply_repository_search(cx);
         }
     }
-    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_project_preview(cx);
-        if self.settings_open {
+    fn settings_modified(&self, cx: &App) -> bool {
+        let Some(draft) = &self.settings_draft else {
+            return false;
+        };
+        #[cfg(windows)]
+        if layout_preferences::parse_zoom(&draft.zoom_input.read(cx).value())
+            != Some(super::zoom::percent(cx))
+        {
+            return true;
+        }
+        draft.fonts != crate::ui_font::Preferences::current(cx)
+            || draft.github.read(cx).modified(cx)
+            || draft.gitlab.read(cx).modified(cx)
+            || draft.language != i18n::preference()
+            || draft.file_preview != self.file_preview
+            || draft
+                .git
+                .as_ref()
+                .is_some_and(|git| git.read(cx).modified())
+    }
+
+    pub(super) fn init_file_preview(window: &Window, cx: &mut Context<Self>) -> bool {
+        if !cx.has_global::<FilePreview>() {
+            cx.set_global(FilePreview(layout_preferences::load_file_preview()));
+        }
+        cx.observe_global_in::<FilePreview>(window, |s, _, cx| {
+            s.sync_file_preview(cx);
+        })
+        .detach();
+        cx.global::<FilePreview>().0
+    }
+
+    fn sync_file_preview(&mut self, cx: &mut Context<Self>) {
+        let file_preview = cx.global::<FilePreview>().0;
+        if self.file_preview == file_preview {
             return;
         }
+        self.file_preview = file_preview;
+        if let Some(view) = &self.project_view {
+            view.update(cx, |v, cx| v.set_preview_enabled(file_preview, cx));
+        }
+        if !file_preview {
+            for tab in &self.file_tabs {
+                tab.update(cx, |t, _| t.preview = false);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_project_preview(cx);
+        if self.settings_open || !self.claim_settings(window, cx) {
+            return;
+        }
+        self.sync_file_preview(cx);
         self.settings_session = self.settings_session.wrapping_add(1);
         let github = crate::hosting_settings::Settings::new(
             plico::hosting::Provider::GitHub,
@@ -119,6 +174,7 @@ impl Review {
         self.settings_draft = Some(SettingsDraft {
             fonts: crate::ui_font::Preferences::current(cx),
             section: Page::Appearance,
+            switching: false,
             collapsed: [false; GROUPS.len()],
             #[cfg(windows)]
             zoom_input: Self::zoom_input(window, cx),
@@ -258,15 +314,8 @@ impl Review {
                 cx.notify();
                 return;
             }
-            self.file_preview = file_preview;
-            if let Some(view) = &self.project_view {
-                view.update(cx, |v, cx| v.set_preview_enabled(file_preview, cx));
-            }
-            if !file_preview {
-                for tab in &self.file_tabs {
-                    tab.update(cx, |t, _| t.preview = false);
-                }
-            }
+            cx.set_global(FilePreview(file_preview));
+            self.sync_file_preview(cx);
         }
         if fonts != crate::ui_font::Preferences::current(cx) {
             if let Err(error) = fonts.save() {
@@ -350,15 +399,7 @@ impl Review {
             .settings_draft
             .as_ref()
             .expect("Open settings have a draft");
-        let modified = draft.fonts != crate::ui_font::Preferences::current(cx)
-            || draft.github.read(cx).modified(cx)
-            || draft.gitlab.read(cx).modified(cx)
-            || draft.language != i18n::preference()
-            || draft.file_preview != self.file_preview
-            || draft
-                .git
-                .as_ref()
-                .is_some_and(|git| git.read(cx).modified());
+        let modified = self.settings_modified(cx);
         let palette = crate::ui_theme::palette(cx);
         let compact = width < px(860.);
         let narrow = width < px(600.);

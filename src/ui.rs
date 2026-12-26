@@ -473,7 +473,7 @@ impl Review {
             git_tool_split: cx.new(|_| ResizableState::default()),
             bottom_preview: layout_preferences::load_bottom_preview(),
             log_files_options: layout_preferences::load_log_files_options(),
-            file_preview: layout_preferences::load_file_preview(),
+            file_preview: Self::init_file_preview(window, cx),
             settings_open: false,
             shift_taps: Default::default(),
             search_panel: None,

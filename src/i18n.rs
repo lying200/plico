@@ -1020,6 +1020,8 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Set upstream" => "设为上游",
         "New upstream" => "新上游",
         "Apply" => "应用",
+        "Unsaved Changes" => "未保存的更改",
+        "Don't Save" => "不保存",
         "Previous" => "上一页",
         "Next" => "下一页",
         "New branch" => "新分支",

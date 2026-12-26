@@ -16485,3 +16485,36 @@ Plico Windows 原生程序，同一 TreeReview、150% DPI、2100×1500 客户区
 
 剩余差异包括模态层与原生独立窗口、精简导航、主题及字体控件间距、弹出列表位置。
 未实测跨不同 DPI 的物理显示器切换、不同键盘布局、超大基础字号组合或中文输入法候选框位置。
+
+### 跨项目打开设置
+
+同一 Windows 原生 Rebased 1.1.20、150% DPI、独立桌面，英文深色。TreeReview
+main@6a71c99 和 Nova main@4080c34 分别使用临时仓库，均有 IDE 生成的 .idea，
+前者另有未跟踪 zed，无 Git 写操作。截图位于 `artifacts/settings-scale/ref-switch/`。
+
+- `ar1-0-1.png` 选择 New Window。Nova 打开设置后激活 TreeReview（`ar7-0-2.png`），
+  Ctrl+Alt+S 后仅保留 TreeReview 的设置（`ar9-0-2.png`）。实际为全应用单个非模态设置窗口。
+- `b20-0-2.png` 在 Nova 切换自定义字体并 Tab 离开，确认 Apply 已启用；
+  从另一项目打开设置触发 `b23-0-3.png`。旧设置上方警告框显示两个项目名、
+  默认 Apply、Don't Save 和 Cancel。Esc 保留旧项目草稿（`b25-0-2.png`）；
+  再次切换选择不保存，进入新项目且未带入旧改动（`b29-0-2.png`）。
+  `b44-0-3.png` 回车应用后 `b46-0-2.png` 新项目读取已应用的字体选项。写入失败未实机触发。
+- 同一源码快照的 `platform-impl/src/com/intellij/ide/actions/ShowSettingsUtilImpl.kt`
+  在非模态模式走 `openapi/options/newEditor/SettingsNonModalDialogFactory.kt`。
+  `SettingsNonModalDialog.kt` 的 getOrCreate、resolveUnsavedChanges、handleDifferentProject
+  维护应用级单例，取消或保存失败停在原项目。`SettingsEditor.java` 在焦点和选项变化后复查修改状态。
+  `LanguageAndRegionConfigurable.kt` 与 `EditorTabsConfigurable.kt` 分别绑定应用语言和预览选项。
+
+修复前 Plico 的 `audit1/applied.png`、`audit1/novaLang.png`、`audit1/rolledBack.png`
+显示两个项目各有一份设置，前者保存中文后，另一窗口仍选英文，直接确定会回写旧值。
+在 `src/ui/settings.rs` 及其子模块按应用协调设置所有者，保留 GPUI 嵌入式对话框、
+即时语言切换与缩放。切换有修改时由原窗口决定应用、放弃或取消，项目级表单仍归原项目。
+
+Plico 原生双窗口复测位于 `artifacts/settings-scale/audit2/`。同一对仓库，150% DPI。
+`nova.png`、`tree.png`、`previous.png` 确认切换干净的设置会关闭原窗口的弹层。
+`dirty.png` 改语言后在另一项目点齿轮，`unsaved.png` 提示框在原窗口，Esc 后
+`cancel.png` 仍保留原选择。`discard.png` 确认不保存后另一项目仍为英文；
+`applyPrompt.png` 回车后 `apply.png` 新项目和磁盘均切为中文。
+`invalidPrompt.png` 选择应用后 `rejected.png` 保留错误输入，未切换。
+`enabled.png` 和 `synced.png` 确认预览选项能同步到已打开的另一窗口。
+提示框与参考的窗口类型、内边距仍有差异；磁盘写入失败、跨屏和不同缩放组合未实测。

@@ -10,6 +10,7 @@ pub struct Options {
     reject: Option<Regex>,
     directory: Option<PathBuf>,
     direct: bool,
+    pub(super) definitions: bool,
     pub case_sensitive: bool,
     pub words: bool,
     pub regex: bool,

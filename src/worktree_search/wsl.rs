@@ -82,7 +82,12 @@ pub(super) fn search(
     let input = serde_json::to_string(&(
         path,
         query,
-        (options.case_sensitive, options.words, options.regex),
+        (
+            options.case_sensitive,
+            options.words,
+            options.regex,
+            options.definitions,
+        ),
         masks,
         FILE_LIMIT,
         WIDTH,
@@ -299,8 +304,10 @@ mod tests {
     #[test]
     fn validates_linux_paths_and_converts_snippet_offsets() {
         let result =
-            decode(r#"[[["中文 目录/file",2,"词 abc",2,5,1,1,["one","","three"]]],0]"#.as_bytes())
+            decode(r#"[[["中文 目录/file",2,"词 abc",2,5,1,1,["one","","three"]]],3]"#.as_bytes())
                 .unwrap();
+        assert_eq!(result.skipped, 3);
+        assert!(!result.truncated);
         let hit = &result.hits[0];
         assert_eq!(&hit.text[hit.matched.clone()], "abc");
         for name in [

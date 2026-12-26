@@ -16622,3 +16622,36 @@ Plico 同一独立桌面配置和测试仓库，在 main.rs 末尾增加参数�
 - 未保存跨文件草稿、请求中替换源文本和移动光标、过期目标、候选截断由自动化测试覆盖。
   语法树无法确认的半截声明不猜测，参数、局部绑定和成员检查仅覆盖常见语法，
   不对复杂别名、解构或动态分派给出语义保证。
+
+#### 导入改名和候选文件不可读
+
+Windows 原生 Rebased 1.1.20，150% DPI，独立桌面安全模式。测试仓库
+JumpEdges，main 在 365675e，干净，关联本地 bare remote。截图位于
+`artifacts/jump-edges/ref/`。从 `edge1-0.png` 的 Project 双击 app.rs
+（`edge2-0.png`）。在第 7 行 fetch 上按 Ctrl+B，tools.rs 同时定义 load
+和 fetch，调用处用 `use tools::load as fetch`。`alias-0.png` 显示编辑器
+原地提示无声明，光标留在调用处。独占打开 hidden.rs 禁止其他进程读取，
+第 8 行 audit 在 hidden.rs 与 stub.rs 同名，重复操作（`locked-0.png`）
+同样保留文件和光标。此版本不能解析 Rust，未证实参考端别名解析成功、
+实际尝试读被锁文件或展示部分结果。
+
+沿用 ce76b45 的 platform/lang-impl/src/com/intellij/codeInsight/navigation
+下 actions/GotoDeclarationOrUsageHandler2.kt（空结果 notifyNowhereToGo）、
+actions/GotoDeclarationOnlyHandler2.kt（SingleTarget 导航、MultipleTargets
+选择）和 CtrlMouseHandler.kt（取消失效请求）。Plico 修复前同仓库
+`artifacts/jump-edges/beforeEdges/` 的 `opened.png`、`alias.png`、
+`unreadable.png` 记录 Ctrl 点击错误进入 tools.rs 的 fetch、stub.rs 的 audit。
+本地在 src/definition.rs 识别显式导入原名，在 src/worktree_search 中保留
+候选扫描不完整的信息。仅对证据充分的单目标直接导航，读不全时用
+src/ui/definition.rs 已有的部分结果选择器或原位提示，避免误把唯一可读项
+当成唯一声明。此为轻量语法解析与参考端的差异。
+
+Windows 原生 Plico 开发构建，同一测试仓库、独立桌面和 DPI，另有 Rebased
+生成的 .idea 和空目录 src。截图位于 `artifacts/jump-edges/afterEdges/`。
+`caller.png` 中 Ctrl 点击第 7 行，`aliasFixed.png` 打开 tools.rs 第 1 行 load，
+后退 `returned.png` 恢复第 7 行。独占 hidden.rs 时点第 8 行，
+`partial.png` 保留源码并列出唯一可读的 stub.rs，标题标明部分结果。
+Esc 后点第 9 行，`unreadable.png` 提示读取失败；释放独占后重新点击，
+`recovered.png` 打开 hidden.rs 第 2 行。历史快照、草稿、局部遮蔽、
+不同语言的具名导入和超限文件另用测试覆盖。未在 WSL 实测独占锁。
+语法识别不解析多级再导出、动态导入或项目专用模块映射。

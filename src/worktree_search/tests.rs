@@ -195,6 +195,57 @@ fn bounds_binary_long_lines_and_dense_matches() {
 }
 
 #[test]
+fn definition_candidates_report_unreadable_sources_only_in_scope() {
+    let f = Fixture::new();
+    let cancel = Cancel::default();
+    let options = Options::default().mask("*.rs").unwrap();
+    f.write("stub.rs", "fn audit() {}\n// audit");
+    f.write(".gitignore", "hidden.rs\n");
+    exclusions::save(&f.0, "generated").unwrap();
+    for file in ["hidden.rs", "generated/a.rs", "node_modules/b.rs", "a.js"] {
+        f.write(file, b"audit\0");
+    }
+    let find = || definitions::working_candidates(&f.0, "audit", &options, &cancel).unwrap();
+    assert_eq!(find(), (vec![PathBuf::from("stub.rs")], false, 0));
+    f.write("binary.rs", b"audit\0");
+    f.write("invalid.rs", b"audit\xff");
+    fs::File::create(f.0.join("large.rs"))
+        .unwrap()
+        .set_len(FILE_LIMIT as u64 + 1)
+        .unwrap();
+    assert_eq!(find(), (vec![PathBuf::from("stub.rs")], false, 3));
+    let results = search_with(&f.0, "audit", "", &options, &cancel).unwrap();
+    assert_eq!(results.skipped, 0);
+    assert_eq!(results.hits.len(), 2);
+    cancel.cancel();
+    assert!(definitions::working_candidates(&f.0, "audit", &options, &cancel).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn definition_candidates_recover_after_exclusive_lock_is_released() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let f = Fixture::new();
+    f.write("stub.rs", "fn audit() {}");
+    f.write("hidden.rs", "fn audit() {}");
+    let options = Options::default().mask("*.rs").unwrap();
+    let find =
+        || definitions::working_candidates(&f.0, "audit", &options, &Cancel::default()).unwrap();
+    let lock = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(f.0.join("hidden.rs"))
+        .unwrap();
+    assert_eq!(find(), (vec![PathBuf::from("stub.rs")], false, 1));
+    drop(lock);
+    let (paths, truncated, skipped) = find();
+    assert_eq!(paths.len(), 2);
+    assert!(!truncated);
+    assert_eq!(skipped, 0);
+}
+
+#[test]
 fn preview_stays_with_the_hit_across_empty_lines_and_file_changes() {
     let f = Fixture::new();
     f.write("a", "top\r\n\r\nfind\r\nend\r\n");

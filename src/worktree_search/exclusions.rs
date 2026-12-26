@@ -73,7 +73,7 @@ pub fn count(
             let input = serde_json::to_string(&(
                 path,
                 "",
-                (false, false, false),
+                (false, false, false, false),
                 _masks,
                 FILE_LIMIT,
                 WIDTH,

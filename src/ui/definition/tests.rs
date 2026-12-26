@@ -71,6 +71,52 @@ fn historical_resolution_never_uses_working_files() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn historical_alias_uses_the_pinned_blob_and_reports_partial_candidates() {
+    let root = repo("historical-alias");
+    let source = "use tools::load as fetch;\nfn run() { fetch(); }\n";
+    fs::write(root.join("main.rs"), source).unwrap();
+    fs::write(
+        root.join("tools.rs"),
+        "pub fn fetch() {}\npub fn load() {}\n",
+    )
+    .unwrap();
+    fs::write(root.join("hidden.rs"), b"fn load() {}\0").unwrap();
+    git(&root, &["add", "main.rs", "tools.rs", "hidden.rs"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-m",
+            "Snapshot with an unreadable source",
+        ],
+    );
+    let revision = git(&root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("tools.rs"), "pub fn load() {}\n").unwrap();
+    fs::remove_file(root.join("hidden.rs")).unwrap();
+    let result = lookup::resolve(
+        Request {
+            root: root.clone(),
+            path: "main.rs".into(),
+            scope: Scope::Revision(revision),
+            text: source.into(),
+            offset: source.find("fetch()").unwrap(),
+            drafts: Default::default(),
+        },
+        &Cancel::default(),
+    )
+    .unwrap();
+    assert_eq!(result.targets.len(), 1);
+    assert_eq!(result.targets[0].path, Path::new("tools.rs"));
+    assert_eq!(result.targets[0].line, 1);
+    assert!(result.choose && result.incomplete);
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn editor_case(
     cx: &mut gpui::TestAppContext,
     name: &str,

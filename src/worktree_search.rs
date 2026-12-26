@@ -421,7 +421,11 @@ impl<F: Fn(&Path)> Scan<'_, F> {
                     continue;
                 }
                 self.walk(&path, depth + 1)?;
-            } else if meta.is_file() && meta.len() <= FILE_LIMIT as u64 {
+            } else if meta.is_file() {
+                if meta.len() > FILE_LIMIT as u64 {
+                    self.results.skipped += usize::from(self.options.definitions);
+                    continue;
+                }
                 (self.visit)(&path);
                 if self.file(&path).is_err() {
                     self.results.skipped += 1
@@ -451,10 +455,13 @@ impl<F: Fn(&Path)> Scan<'_, F> {
         fs::File::open(path)?
             .take(FILE_LIMIT as u64 + 1)
             .read_to_end(&mut data)?;
-        if data.len() > FILE_LIMIT || data.contains(&0) {
-            return Ok(());
-        }
-        let Ok(text) = std::str::from_utf8(&data) else {
+        let text = if data.len() > FILE_LIMIT || data.contains(&0) {
+            None
+        } else {
+            std::str::from_utf8(&data).ok()
+        };
+        let Some(text) = text else {
+            self.results.skipped += usize::from(self.options.definitions);
             return Ok(());
         };
         let text = text.trim_start_matches('\u{feff}');

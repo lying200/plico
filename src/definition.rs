@@ -1,4 +1,5 @@
 //! Short-lived syntax queries over one editor snapshot and a bounded set of candidate files.
+mod imports;
 #[cfg(test)]
 mod tests;
 use crate::project_view::file_language;
@@ -352,12 +353,12 @@ fn candidates(
     q: &Request,
     word: &str,
     cancel: &Cancel,
-) -> Result<(Vec<PathBuf>, bool), &'static str> {
+) -> Result<(Vec<PathBuf>, bool, usize), &'static str> {
     match &q.scope {
-        Scope::Buffer => Ok((vec![], false)),
+        Scope::Buffer => Ok((vec![], false, 0)),
         Scope::Revision(id) => {
             worktree_search::definitions::revision_candidates(&q.root, id, word, cancel)
-                .map(|v| (v, false))
+                .map(|v| (v, false, 0))
                 .map_err(|_| FAILED)
         }
         Scope::Working => {
@@ -374,9 +375,9 @@ fn candidates(
                 _ => "*",
             };
             let options = options.mask(mask).map_err(|_| FAILED)?;
-            let results = worktree_search::search_with(&q.root, word, "", &options, cancel)
-                .map_err(|_| FAILED)?;
-            let mut paths: Vec<_> = results.hits.into_iter().map(|h| h.path).collect();
+            let (mut paths, truncated, skipped) =
+                worktree_search::definitions::working_candidates(&q.root, word, &options, cancel)
+                    .map_err(|_| FAILED)?;
             // Open documents override disk even after all mentions were removed.
             // Only materialize a draft once a cross-file lookup is necessary.
             let mut budget = MAX_BYTES;
@@ -396,7 +397,7 @@ fn candidates(
                     paths.push(path.clone())
                 }
             }
-            Ok((paths, results.truncated))
+            Ok((paths, truncated, skipped))
         }
     }
 }
@@ -431,16 +432,25 @@ pub fn resolve(q: Request, cancel: &Cancel) -> Result<Matches, &'static str> {
     if !qualified && shadowed(node, &q.text, word) {
         return Err(NONE);
     }
+    let alias = if qualified {
+        None
+    } else {
+        imports::alias(node, &q.text, word, cancel)?
+    };
     let mut targets = vec![];
-    scan(
-        &tree,
-        &q.path,
-        &q.text,
-        word,
-        Some(node.start_byte()),
-        &mut targets,
-        cancel,
-    );
+    // A locally declared function named like the source of an import is
+    // unrelated to the binding at the call site.
+    if alias.is_none() {
+        scan(
+            &tree,
+            &q.path,
+            &q.text,
+            word,
+            Some(node.start_byte()),
+            &mut targets,
+            cancel,
+        );
+    }
     let imports: Vec<_> = q
         .text
         .lines()
@@ -461,12 +471,18 @@ pub fn resolve(q: Request, cancel: &Cancel) -> Result<Matches, &'static str> {
             targets,
         });
     }
-    let (mut paths, mut incomplete) = candidates(&q, word, cancel)?;
+    let word = alias.as_ref().map_or(word, |binding| binding.name);
+    let preferred_path = |path: &Path| match &alias {
+        Some(binding) => binding.matches(&q.path, path),
+        None => preferred(path, &imports),
+    };
+    let (mut paths, mut limited, skipped) = candidates(&q, word, cancel)?;
+    let mut unreadable = skipped != 0;
     paths.retain(|path| *path != q.path && family(file_language(path)) == family(lang));
     paths.sort_unstable();
     paths.dedup();
-    paths.sort_by_key(|path| (!preferred(path, &imports), path.parent() != q.path.parent()));
-    incomplete |= paths.len() > MAX_FILES;
+    paths.sort_by_key(|path| (!preferred_path(path), path.parent() != q.path.parent()));
+    limited |= paths.len() > MAX_FILES;
     let project = if q.scope == Scope::Working && !paths.is_empty() {
         Some(Project::new(&q.root).map_err(|_| FAILED)?)
     } else {
@@ -489,27 +505,34 @@ pub fn resolve(q: Request, cancel: &Cancel) -> Result<Matches, &'static str> {
                 Scope::Buffer => None,
             };
         let Some(text) = text else {
-            incomplete = true;
+            unreadable = true;
             continue;
         };
         total += text.len();
         if total > MAX_BYTES {
-            incomplete = true;
+            limited = true;
             break;
         }
         let Some(other) = parse(file_language(&path), &text) else {
-            incomplete = true;
+            unreadable = true;
             continue;
         };
         scan(&other, &path, &text, word, None, &mut targets, cancel);
         if targets.len() == MAX_TARGETS {
-            incomplete = true;
+            limited = true;
             break;
         }
     }
     if targets.is_empty() {
-        return Err(if incomplete { LIMITED } else { NONE });
+        return Err(if unreadable {
+            FAILED
+        } else if limited {
+            LIMITED
+        } else {
+            NONE
+        });
     }
+    let incomplete = limited || unreadable;
     Ok(Matches {
         choose: incomplete
             || member
@@ -518,7 +541,7 @@ pub fn resolve(q: Request, cancel: &Cancel) -> Result<Matches, &'static str> {
             || qualifier.is_some_and(|module| {
                 targets[0].path.file_stem().and_then(|s| s.to_str()) != Some(module)
             })
-            || (!imports.is_empty() && !preferred(&targets[0].path, &imports)),
+            || ((alias.is_some() || !imports.is_empty()) && !preferred_path(&targets[0].path)),
         targets,
         incomplete,
     })

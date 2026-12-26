@@ -1,7 +1,23 @@
-//! Version-pinned candidate paths. Never fall back from a revision to the working tree.
+//! Candidate paths for declaration lookup. Never fall back from a revision to the working tree.
 use super::*;
 use crate::git::{Repository, is_oid};
 use std::ffi::OsStr;
+
+/// A skipped source can hide a second declaration even if only one file matched.
+pub fn working_candidates(
+    root: &Path,
+    word: &str,
+    options: &Options,
+    cancel: &Cancel,
+) -> Result<(Vec<PathBuf>, bool, usize), String> {
+    let mut options = options.clone();
+    options.definitions = true;
+    let results = search_with(root, word, "", &options, cancel)?;
+    let mut paths: Vec<_> = results.hits.into_iter().map(|hit| hit.path).collect();
+    // Both scanners emit the matching lines of each file together.
+    paths.dedup();
+    Ok((paths, results.truncated, results.skipped))
+}
 
 /// An editor can contain the first occurrence of a symbol in a file. Check
 /// open drafts against the same ancestor rules even if disk search missed it.
@@ -62,7 +78,9 @@ pub fn revision_candidates(
     let bytes = repo.read(
         &[
             OsStr::new("grep"),
-            "-I".as_ref(),
+            // Let the snapshot reader report binary or undecodable matches as
+            // incomplete rather than silently hiding them from the resolver.
+            "-a".as_ref(),
             "-l".as_ref(),
             "-z".as_ref(),
             "-F".as_ref(),

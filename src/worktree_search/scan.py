@@ -13,7 +13,7 @@ root, query, flags, masks, limit, width, rows, depth, lines, columns, byte_limit
 root_fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
 os.fchdir(root_fd)
 os.close(root_fd)
-case, words, regex = flags
+case, words, regex, definitions = flags
 expression = query if regex else re.escape(query)
 if words:
     expression = r"\b(?:" + expression + r")\b"
@@ -95,7 +95,10 @@ with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as 
                     skipped += 1
                     continue
                 meta = os.stat(path, follow_symlinks=False)
-                if not stat.S_ISREG(meta.st_mode) or meta.st_size > limit:
+                if not stat.S_ISREG(meta.st_mode):
+                    continue
+                if meta.st_size > limit:
+                    skipped += int(definitions)
                     continue
                 if names_only:
                     if counting:
@@ -108,9 +111,11 @@ with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as 
                 with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
                     data = stream.read(limit + 1)
                 if len(data) > limit or b"\0" in data:
+                    skipped += int(definitions)
                     continue
                 text = data.decode("utf-8-sig")
             except UnicodeError:
+                skipped += int(definitions)
                 continue
             except OSError:
                 skipped += 1

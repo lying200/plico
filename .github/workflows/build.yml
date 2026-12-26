@@ -162,6 +162,9 @@ jobs:
         run: |
           $version = (Get-Content Cargo.toml | Select-String '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
           if ($env:IS_TAG -eq 'true' -and $env:RELEASE_TAG -ne "v$version") { throw 'Tag must match Cargo package version' }
+          if ($env:IS_TAG -eq 'true' -and !(Test-Path -LiteralPath "docs/releases/v$version.md" -PathType Leaf)) { throw 'Missing release notes' }
+          $pe = (Get-Item 'target/x86_64-pc-windows-msvc/release/plico.exe').VersionInfo
+          if ($pe.ProductVersion -cne $version -or $pe.FileVersion -cne $version) { throw 'Windows version must match Cargo package version' }
           python scripts/package-windows.py "dist/Plico-$version-windows-x64.zip"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -184,10 +187,12 @@ jobs:
         with:
           name: windows-x64
           path: dist
-      - name: Create draft prerelease
+      - name: Create release draft
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" dist/* --verify-tag --draft --prerelease \
+          flags=(--verify-tag --draft)
+          if [[ "${RELEASE_TAG%%+*}" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" dist/* "${flags[@]}" \
             --title "Plico $RELEASE_TAG" --notes-file "docs/releases/$RELEASE_TAG.md"

@@ -29,7 +29,7 @@ pub fn notice<F>(
 where
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
-    let summary = if git_error::is_ownership_error(&error) {
+    let summary = if git_error::is_ownership_error(&error) || git_error::is_missing_git(&error) {
         git_error::summary(&error)
     } else {
         fallback

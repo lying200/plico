@@ -16814,3 +16814,62 @@ protected 中写入一个 after.txt，内容为 marker 加 LF。单独运行
 仅检查父目录可写会先删除子文件，再因 sticky 位无法移除目录。现在预检和
 执行时均核对目录与条目的所有者，拒绝时文件内容仍完整。执行期间的外部
 变化仍可能导致部分失败，已移除条目后再报错会明确标注部分删除。
+
+## Windows 候选包 · 欢迎页版本和 Git 不可用
+
+Windows 11，150%，Rebased 1.1.20（IC-262.10968.SNAPSHOT），隔离桌面和配置，临时 Nova
+仓库 main 只有 e3343ab（8 个文件）。先限制 PATH 并指定不存在的 git.exe。
+`artifacts/rc02/reference/` 中 01-welcome、02-recent 显示左侧图标与产品名下的小号版本，
+打开后 03-missing、04-notification 中项目树可聚焦、Log 为空，右下通知 Git is not installed，
+未出现恢复操作。Ctrl+Alt+S 搜 Git，改为 Git for Windows 2.54.0，Test 后确认，
+05-git-settings 至 07-recovered 显示原窗口恢复历史。08-close-project 至 11-selected
+记录关闭项目、重开并选择提交。没有测试下载安装。重开时另有 Windows 任务栏 COM 报错。
+
+对照 [Rebased ce76b45](https://github.com/detachhead/rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa)，
+源码与安装包不假定相同。已读 platform/platform-impl/src/com/intellij/openapi/wm/impl/welcomeScreen/
+WelcomeScreenComponentFactory.java 的 createSmallLogo，按 UI 比例缩到 28，版本取 getFullVersion。
+plugins/git4idea/backend/src/config/ 下 GitVcsApplicationSettings.java 记录路径并通知，
+GitExecutableManager.java 选择可执行文件，成功后清掉错误通知，
+GitExecutableProblemsNotifier.java 区分 NoSuchFileException，替换旧提示。
+Plico 的 src/ui.rs 采用完整包版本，src/assets.rs 让所有小图入口共用同源 256 像素资源，
+保留本地 16 至 32 逻辑像素布局。src/git.rs 和 git_error.rs 区分启动时找不到 Git，
+沿用现有详情与重试，不增加安装器或路径设置。operation_inspection.rs 分开提供保护标志和
+确认存在的记录，两个历史入口只显示后者。保留目录复验和写操作自身的安全检查。
+首屏在已有项目根扫描之外并行读取历史和操作状态，同代完成才发布，参照本篇
+GitRepositoryImpl 与 GitRepositoryFiles 的只读状态生命周期，后台调度是 Plico 内部优化。
+
+候选包后测。RC2 的 `artifacts/rc02/screens/rc2RepairA/` 在临时 PATH 中首次启动找不到
+git.exe。opened 只显示 Git 与 PATH 的定位提示和原本的详情、刷新入口，不再显示三个恢复按钮。
+details 核对原始错误，随后只在该进程临时搜索路径中提供 Git，刷新后 retried 和 selected
+恢复两条历史和所选提交的文件。与上游路径设置确认后自动恢复不同，这里走原有手动刷新。
+`rc2DisplayA/` 中 primary、zoomed、secondary、clicked、returned、reset 记录移动和还原。
+两块屏幕都是 144 DPI，不能推出异 DPI 结论。独立 Windows 安装验证仍待做。
+
+### 只读双栏 Diff 的等高连接块
+
+Windows Rebased 1.1.20 隔离桌面验证。临时仓库 d773030，review.txt 两侧均为
+975,000 字节，内容与 MemorySample 相同。`artifacts/rc02/reference/diff/` 中
+entry、files、same 记录选中提交、文件列表和打开后的双栏。第 4 行修改块两侧等高，
+内侧行号栏之间的蓝色连接区域为矩形。对照 4aec35256d765c217aa0d662b82ac4e860c396fd
+（未假定与安装版一致）platform/diff-impl/src/com/intellij/diff/util/ 下
+DiffDividerDrawUtil.java 的 DividerPolygon.drawTrapezium 和 DiffDrawUtil.java 的
+drawCurveTrapezium、makeCurve。上下边的三次曲线在两端高度相同时控制点亦同高，
+退化为水平线。Plico 的 src/editable_diff.rs 只在两个端点对均等高时用等价矩形，
+免去 DirectX 临时路径画布，其余路径和点击区域保持原样。该实现复用 GPUI 的物理像素
+对齐方式，未验证所有分数缩放下的边缘像素。
+
+同仓库复测见 `artifacts/rc02/reference/diff/` 的 widesame.png、wideoffset.png 和
+findings.md，补查 Rebased ce76b45 中 SimpleDiffViewer、SimpleDiffModel 与上述绘制路径。
+Plico 的 `artifacts/rc02/screens/capShift/diff.png` 中，第 3 行横带、右侧第 8 至 11 行
+插入、左侧第 23 至 25 行删除及错位修改均连接对应区间。与 rc2BudgetA/steady.png 相比，
+capMem1/steady.png 仅等高横带左缘的 30 个像素变化，暗缝与相邻蓝色合并。
+保留 Plico 现有行号栏宽度和颜色，未做全界面像素验收。
+
+最终候选包的欢迎页和 Git 诊断复测见同一 screens 目录的 capMem1/welcome.png、
+capGit/opened.png、details.png 和 selected.png。历史首批选中第二条见 capTapC/settled.png。
+src/git_history_inputs.rs 借用 for-each-ref 的错误判断仓库是否可读，去掉重复探测。
+src/git.rs 仅在无过滤、以 HEAD 为唯一起点遍历历史时直接复用可达性结果。
+指定提交、过滤和多起点仍独立检查，以保持当前分支高亮语义。
+Windows 原生 Git 查询启动时的进程内存峰值见 spike01 和 capPeak01 的 Linear10k.csv.trace。
+src/git/read_slots.rs 对 read_stream_input 采用可取消的并发限制。该限制针对本机
+Git for Windows 的启动成本，未改动上游交互、写入调度或常驻 WSL 查询。

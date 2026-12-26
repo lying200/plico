@@ -1040,26 +1040,10 @@ impl EditableDiff {
                         rgb(crate::ui_theme::color(cx, 0x181a1b, 0xffffff)),
                     ));
                     for (_, a, z, b, y, color, arrow, hitbox) in &blocks {
-                        let mut path = PathBuilder::fill();
-                        // Rebased DiffDrawUtil: horizontal tangents, control points
-                        // at 30% / 70%; empty intervals terminate in a thin marker.
                         let left = x - px(24.);
                         let right = x + px(24.);
                         let top_a = if a == z { *a - px(1.) } else { *a };
                         let top_b = if b == y { *b - px(1.) } else { *b };
-                        path.move_to(point(left, top_a));
-                        path.cubic_bezier_to(
-                            point(right, top_b),
-                            point(left + px(14.4), top_a),
-                            point(right - px(14.4), top_b),
-                        );
-                        path.line_to(point(right, *y));
-                        path.cubic_bezier_to(
-                            point(left, *z),
-                            point(right - px(14.4), *y),
-                            point(left + px(14.4), *z),
-                        );
-                        path.close();
                         if a == z && *a >= bounds.top() {
                             window.paint_quad(fill(
                                 Bounds::new(
@@ -1078,8 +1062,32 @@ impl EditableDiff {
                                 rgb(*color),
                             ));
                         }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, rgb(*color));
+                        if top_a == top_b && z == y {
+                            // Both Béziers are horizontal. A quad avoids allocating a
+                            // multisampled path surface extending to the divider.
+                            window.paint_quad(fill(
+                                Bounds::new(point(left, top_a), size(right - left, *z - top_a)),
+                                rgb(*color),
+                            ));
+                        } else {
+                            // Rebased DiffDrawUtil: horizontal tangents at 30% / 70%.
+                            let mut path = PathBuilder::fill();
+                            path.move_to(point(left, top_a));
+                            path.cubic_bezier_to(
+                                point(right, top_b),
+                                point(left + px(14.4), top_a),
+                                point(right - px(14.4), top_b),
+                            );
+                            path.line_to(point(right, *y));
+                            path.cubic_bezier_to(
+                                point(left, *z),
+                                point(right - px(14.4), *y),
+                                point(left + px(14.4), *z),
+                            );
+                            path.close();
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, rgb(*color));
+                            }
                         }
                         if let Some(hitbox) = hitbox {
                             window.set_cursor_style(CursorStyle::PointingHand, hitbox);

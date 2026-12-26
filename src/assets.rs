@@ -1,5 +1,8 @@
 use gpui_kit::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
+// GPUI rasterizes SVG image sources at twice their intrinsic size. Use the
+// application icon's 256px export for all 16–32 logical pixel placements.
+pub const APP_ICON: &str = "branding/plico.png";
 pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
@@ -189,7 +192,7 @@ impl AssetSource for Assets {
             "jb/diff-apply-right_dark.svg" => {
                 Some(include_bytes!("../assets/icons/diff-apply-right_dark.svg"))
             }
-            "branding/plico.svg" => Some(include_bytes!("../assets/branding/plico.svg")),
+            APP_ICON => Some(include_bytes!("../assets/branding/plico.png")),
             "jb/warning_dark.svg" => Some(include_bytes!("../assets/icons/warning_dark.svg")),
             "jb/clearCash_dark.svg" => Some(include_bytes!("../assets/icons/clearCash_dark.svg")),
             "jb/delete_dark.svg" => Some(include_bytes!("../assets/icons/delete_dark.svg")),

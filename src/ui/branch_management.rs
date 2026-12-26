@@ -269,7 +269,7 @@ impl Review {
             let owner = owner.clone(); let repo = repo.clone(); let source = source.clone();
             let project_path = project_path.clone();
             let expected_head = displayed_head.clone(); let expected_target = displayed_target.clone();
-            dialog.title(h_flex().gap_2().child(gpui_kit::img("branding/plico.svg").size(px(16.))).child(div().font_weight(FontWeight::NORMAL).child(t("Create New Branch")))).w(px(540.)).centered(true).overlay_closable(false)
+            dialog.title(h_flex().gap_2().child(gpui_kit::img(crate::assets::APP_ICON).size(px(16.))).child(div().font_weight(FontWeight::NORMAL).child(t("Create New Branch")))).w(px(540.)).centered(true).overlay_closable(false)
                 .child(options.clone())
                 .footer(crate::dialog_style::confirmation(Button::new("create-branch").primary()
                     .label(t(if options.read(cx).busy { "Checking…" } else { "Create" }))

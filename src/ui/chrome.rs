@@ -401,7 +401,7 @@ impl Review {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(gpui_kit::img("branding/plico.svg").size(px(20.))),
+                    .child(gpui_kit::img(crate::assets::APP_ICON).size(px(20.))),
             )
             .child(self.main_menu(cx));
         if self.main_menu_expanded {

@@ -14,6 +14,7 @@ pub(crate) enum Changed {
 pub(crate) struct ProjectRoots {
     shallow: std::collections::BTreeMap<std::path::PathBuf, bool>,
     operations: Arc<Vec<plico::project_operations::Entry>>,
+    operation_revision: u64,
     colors: super::project_colors::RepositoryColors,
     mappings: Mappings,
     store: Option<Store>,
@@ -60,6 +61,7 @@ impl ProjectRoots {
         let mut roots = Self {
             shallow: Default::default(),
             operations: Arc::new(Vec::new()),
+            operation_revision: 0,
             colors: super::project_colors::RepositoryColors::new(
                 registered.iter().map(|r| r.path.as_path()),
             ),
@@ -81,6 +83,9 @@ impl ProjectRoots {
     pub fn operations(&self) -> &Arc<Vec<plico::project_operations::Entry>> {
         &self.operations
     }
+    pub(super) fn operation_revision(&self) -> u64 {
+        self.operation_revision
+    }
     /// A completed query may not cross a membership replacement.
     pub fn publish_operations(
         &mut self,
@@ -92,6 +97,7 @@ impl ProjectRoots {
             return false;
         }
         self.operations = entries;
+        self.operation_revision += 1;
         cx.emit(Changed::Operations);
         cx.notify();
         true
@@ -450,6 +456,29 @@ mod tests {
             );
         });
         cx.run_until_parked();
+        // Simulate an unreadable observation arriving while the independent
+        // Log read is still in flight. Its idle snapshot must not win.
+        review.update(cx, |s, cx| {
+            let inspection = plico::operation_inspection::Inspection::read(&s.repo, &token);
+            s.operation_state = Some(inspection.state.unwrap());
+            s.refresh_log_filter(cx);
+            assert!(s.log_query.running());
+            let primary = s.repo.clone();
+            s.project_roots.update(cx, |roots, cx| {
+                let observed = roots.observation_roots();
+                let entries = Arc::new(vec![plico::project_operations::Entry {
+                    repository: primary,
+                    state: Err("unreadable".into()),
+                }]);
+                assert!(roots.publish_operations(&observed, entries, cx));
+            });
+        });
+        cx.run_until_parked();
+        review.read_with(cx, |s, _| {
+            assert!(!s.log_query.running());
+            assert!(s.snapshot.is_some());
+            assert!(s.operation_state.is_none());
+        });
     }
 
     #[gpui::test]

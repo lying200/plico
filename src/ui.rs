@@ -598,7 +598,7 @@ impl Review {
         .detach();
         this.bind_project_roots(cx);
         if !this.welcome {
-            this.refresh(false, cx);
+            this.load_initial_history(cx);
             this.start_auto_refresh(window, cx);
         }
         this
@@ -761,14 +761,14 @@ impl Render for Review {
             .on_action(cx.listener(|s, _: &CreateBranch, w, cx| s.new_branch_dialog("HEAD".into(),w,cx)))
                 .on_action(cx.listener(|s, _: &Back, _, cx| { s.close_settings(cx); cx.notify(); }))
                 .child(TitleBar::new().bg(rgb(crate::ui_theme::palette(cx).panel)).border_color(rgb(crate::ui_theme::palette(cx).panel)).child(
-                    h_flex().w_full().px_2().gap_2().items_center().child(gpui_kit::img("branding/plico.svg").size(px(20.))).child("Plico").child(div().flex_1())
+                    h_flex().w_full().px_2().gap_2().items_center().child(gpui_kit::img(crate::assets::APP_ICON).size(px(20.))).child("Plico").child(div().flex_1())
                         .child(titlebar_button("welcome-settings").ghost().small().icon(jb_icon("settings_dark.svg").size(px(14.))).icon_size(px(14.))
                             .tooltip(crate::keymap::hint(t("Settings"), "Review", &OpenSettings, cx)).accessibility_label(t("Settings"))
                             .on_click(cx.listener(|s, _, w, cx| { s.open_settings(w, cx); })))))
                 .child(h_flex().flex_1().min_h_0().items_stretch()
                     .child(v_flex().w(px(220.)).h_full().p_4().gap_4().border_r_1().border_color(rgb(crate::ui_theme::palette(cx).border))
-                        .child(h_flex().gap_2().items_center().child(gpui_kit::img("branding/plico.svg").size(px(32.))).child(div().text_size(px(16.)).child("Plico")))
-                        .child(div().text_color(rgb(crate::ui_theme::palette(cx).muted)).child("0.1.0"))
+                        .child(h_flex().gap_2().items_center().child(gpui_kit::img(crate::assets::APP_ICON).size(px(32.))).child(div().text_size(px(16.)).child("Plico")))
+                        .child(div().text_color(rgb(crate::ui_theme::palette(cx).muted)).child(env!("CARGO_PKG_VERSION")))
                         .child(div().px_3().py_2().rounded(px(6.)).bg(rgb(crate::ui_theme::palette(cx).selection)).child(t("Projects"))))
                     .child(v_flex().flex_1().h_full().min_w_0().p_4().gap_3()
                         .child(h_flex().h(px(40.)).gap_2().flex_shrink_0().border_b_1().border_color(rgb(crate::ui_theme::palette(cx).border)).child(div().flex_1().child(t("Recent Projects")))

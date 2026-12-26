@@ -4,7 +4,7 @@ use super::*;
 
 impl Review {
     pub(super) fn read_primary_recovery(repo: &Repository, token: &Cancel) -> (bool, bool, bool) {
-        plico::operation_inspection::RecoveryPresence::read(repo, token).flags()
+        plico::operation_inspection::RecoveryPresence::read(repo, token).visible_records()
     }
     pub(super) fn record_recent_project(&mut self) {
         if !self.recent_recorded {
@@ -268,7 +268,7 @@ impl Review {
         self.branch_search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.limit = git::HISTORY_PAGE;
-        self.refresh(false, cx);
+        self.load_initial_history(cx);
         self.start_auto_refresh(window, cx);
         self.focus.focus(window, cx);
     }
@@ -358,6 +358,10 @@ impl Review {
         self.details_cache.invalidate_repository(&root);
         self.reload_history(false, true, None, true, cx);
     }
+    pub(super) fn load_initial_history(&mut self, cx: &mut Context<Self>) {
+        // ProjectRoots::with_store already started the initial discovery.
+        self.reload_history(false, false, None, true, cx);
+    }
     fn reload_history(
         &mut self,
         more: bool,
@@ -427,15 +431,20 @@ impl Review {
             None
         };
         let filtering = text_filter.is_some();
+        let operation_revision = self.project_roots.read(cx).operation_revision();
         self.log_query.track(
             generation,
             cx.spawn(async move |this, cx| {
-                let result = cx
+                // Both reads share cancellation and the same publication gate.
+                let inspection = {
+                    let repo = repo.clone();
+                    let token = token.clone();
+                    cx.background_spawn(async move {
+                        plico::operation_inspection::Inspection::read(&repo, &token)
+                    })
+                };
+                let (result, graph_model, observation) = cx
                     .background_spawn(async move {
-                        let inspection =
-                            plico::operation_inspection::Inspection::read(&repo, &token);
-                        let state = inspection.state;
-                        let recovery = inspection.recovery.flags();
                         let mut result = if local {
                             repo.local_changes(&token).map(|f| (None, Some(f)))
                         } else if let Some(filter) = &text_filter {
@@ -495,19 +504,25 @@ impl Review {
                                 .transpose()?;
                             Ok((window, local))
                         });
-                        (result, state, graph_model, recovery, observation)
+                        (result, graph_model, observation)
                     })
                     .await;
+                let inspection = inspection.await;
                 let _ = this.update(cx, |this, cx| {
                     if !this.log_query.finish(generation) {
                         return;
                     }
-                    this.operation_state = result.1.ok();
-                    this.merge_recovery_available = result.3.0;
-                    this.revert_recovery_available = result.3.1;
-                    this.revert_saved_available = result.3.2;
-                    if result.0.is_ok() {
-                        if let Some((observation, counts)) = result.4 {
+                    // A newer observation (including unknown) wins over this query.
+                    if this.project_roots.read(cx).operation_revision() == operation_revision {
+                        this.operation_state = inspection.state.ok();
+                    }
+                    (
+                        this.merge_recovery_available,
+                        this.revert_recovery_available,
+                        this.revert_saved_available,
+                    ) = inspection.recovery.visible_records();
+                    if result.is_ok() {
+                        if let Some((observation, counts)) = observation {
                             this.accept_reference_observation(
                                 observation.references.clone(),
                                 Some(counts),
@@ -515,7 +530,7 @@ impl Review {
                             this.updates.history_observation = Some(observation);
                         }
                     }
-                    match result.0 {
+                    match result {
                         Ok((
                             Some(history::Window {
                                 snapshot: s,
@@ -563,7 +578,7 @@ impl Review {
                                     projected_parents: None,
                                 },
                                 offset,
-                                result.2,
+                                graph_model,
                             );
                             this.log = display;
                             this.pending_project_reload = None;

@@ -25,6 +25,13 @@ fn valid(r: &Record) -> bool {
         && r.branch.len() <= 4096
         && !r.branch.contains(['\0', '\r', '\n'])
 }
+pub(crate) fn record_exists_at(directory: &Path) -> std::io::Result<bool> {
+    match fs::symlink_metadata(directory.join(NAME)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
 pub fn read(directory: &Path) -> Result<Option<Record>, String> {
     let path = directory.join(NAME);
     let metadata = match fs::symlink_metadata(&path) {

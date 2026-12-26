@@ -199,6 +199,7 @@ fn operation_observer_does_not_hide_config_errors_behind_unchanged_markers() {
         let inspection = Inspection::read(&affected, &token);
         assert!(inspection.state.is_err(), "{mode}");
         assert_eq!(inspection.recovery.flags(), (true, true, true));
+        assert_eq!(inspection.recovery.visible_records(), (false, false, false));
         assert_eq!(
             std::fs::read(affected.path.join(".git/HEAD")).unwrap(),
             head
@@ -260,6 +261,7 @@ fn operation_inspection_uses_each_worktree_and_reresolves_changed_git_file() {
     );
     let initial = Inspection::read(&first, &token);
     assert_eq!(initial.recovery.flags(), (false, true, false));
+    assert_eq!(initial.recovery.visible_records(), (false, true, false));
     assert_eq!(initial.state.unwrap().operation, Operation::None);
     let (previous, _) = plico::operation_state::observe(&first, None, &token)
         .unwrap()
@@ -272,6 +274,7 @@ fn operation_inspection_uses_each_worktree_and_reresolves_changed_git_file() {
     .unwrap();
     let redirected = Inspection::read(&first, &token);
     assert_eq!(redirected.recovery.flags(), (false, false, true));
+    assert_eq!(redirected.recovery.visible_records(), (false, false, true));
     assert_eq!(redirected.state.unwrap().operation, Operation::Merge);
     let (_, state) = plico::operation_state::observe(&first, Some(&previous), &token)
         .unwrap()

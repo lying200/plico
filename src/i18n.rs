@@ -868,6 +868,9 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Git error details" => "Git 错误详情",
         "Repository access blocked" => "仓库访问被阻止",
         "Could not load repository data" => "无法加载仓库数据",
+        "Git not found. Install Git or check your PATH." => {
+            "找不到 Git。请安装 Git 或检查 PATH 环境变量。"
+        }
         "Git blocked this repository because its owner differs" => {
             "Git 因仓库所有者不一致而阻止了访问"
         }

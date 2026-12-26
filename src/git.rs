@@ -4,6 +4,8 @@ mod history_inputs;
 #[path = "git_push_changes.rs"]
 mod push_changes;
 #[cfg(windows)]
+mod read_slots;
+#[cfg(windows)]
 pub(crate) mod wsl;
 pub(crate) use history_inputs::HistoryInputs;
 use std::{
@@ -1098,6 +1100,14 @@ impl Repository {
             trace.outcome("cancelled");
             return Err("Cancelled".into());
         }
+        #[cfg(windows)]
+        let _slot = {
+            trace.phase(Phase::Queue);
+            read_slots::acquire(token).ok_or_else(|| {
+                trace.outcome("cancelled");
+                "Cancelled".to_owned()
+            })?
+        };
         let mut command = self.command();
         trace.phase(Phase::Spawn);
         let mut tree = crate::process_tree::ProcessTree::spawn(
@@ -1111,7 +1121,7 @@ impl Repository {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped()),
         )
-        .map_err(|e| format!("Cannot start Git: {e}"))?;
+        .map_err(|e| crate::git_error::start_error(e, &self.path))?;
         trace.phase(Phase::Run);
         let out = tree.child.stdout.take().unwrap();
         let err = tree.child.stderr.take().unwrap();
@@ -1621,7 +1631,7 @@ impl Repository {
         text_filter: Option<&LogFilter>,
         token: &Cancel,
     ) -> Result<Snapshot> {
-        let snapshot = self.snapshot_metadata(
+        let mut snapshot = self.snapshot_metadata(
             inputs,
             branches,
             offset,
@@ -1631,7 +1641,25 @@ impl Repository {
             None,
             token,
         )?;
-        let mut snapshot = self.with_head_membership(snapshot, token)?;
+        // Only this path walked the supplied tips. A --no-walk request can
+        // explicitly select commits outside HEAD, even with HEAD as its root.
+        if text_filter.is_none()
+            && snapshot.tips.len() == 1
+            && snapshot.tips.first() == snapshot.head_id.as_ref()
+        {
+            if token.cancelled() {
+                return Err("Cancelled".into());
+            }
+            snapshot.included_in_head = Arc::new(
+                snapshot
+                    .commits
+                    .iter()
+                    .map(|commit| commit.id.clone())
+                    .collect(),
+            );
+        } else {
+            snapshot = self.with_head_membership(snapshot, token)?;
+        }
         if text_filter.is_some_and(|filter| !filter.paths.is_empty())
             && !snapshot.commits.is_empty()
         {

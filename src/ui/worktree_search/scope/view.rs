@@ -286,7 +286,7 @@ impl Render for Editor {
                     .gap(px(12.))
                     .border_b_1()
                     .border_color(rgb(p.popup_border))
-                    .child(img("branding/plico.svg").size(px(16.)))
+                    .child(img(crate::assets::APP_ICON).size(px(16.)))
                     .child(t("Scopes")),
             )
             .child(

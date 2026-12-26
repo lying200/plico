@@ -153,7 +153,7 @@ pub fn show(
             .title(
                 gpui_kit::component::h_flex()
                     .gap(px(12.))
-                    .child(img("branding/plico.svg").size(px(20.)))
+                    .child(img(crate::assets::APP_ICON).size(px(20.)))
                     .child(t("Edit Commit Message")),
             )
             .w(px(540.))

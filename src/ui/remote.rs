@@ -34,7 +34,7 @@ impl Review {
                             let control_height = text_row_height(28., 10., cx);
                             let dialog_height = px(540.).min((window.viewport_size().height - px(48.)).max(px(0.)));
                             let owner = owner.clone(); let confirm = draft.clone(); let path = path.clone(); let closing = draft.clone();
-                            dialog.title(h_flex().gap_2().items_center().child(gpui_kit::img("branding/plico.svg").size(px(16.))).child(div().font_weight(FontWeight::NORMAL).child(format!("{} {}", t("Push Commits to"), repo.path.file_name().unwrap_or_default().to_string_lossy())))).w(px(800.)).h(dialog_height).pb_0().centered(true).overlay_closable(false)
+                            dialog.title(h_flex().gap_2().items_center().child(gpui_kit::img(crate::assets::APP_ICON).size(px(16.))).child(div().font_weight(FontWeight::NORMAL).child(format!("{} {}", t("Push Commits to"), repo.path.file_name().unwrap_or_default().to_string_lossy())))).w(px(800.)).h(dialog_height).pb_0().centered(true).overlay_closable(false)
                                 .content({ let draft = draft.clone(); move |body, _, _| body.p_0().min_h_0().overflow_hidden().child(draft.clone()) })
                                 .footer({
                                     let normal_owner = owner.clone(); let normal_draft = draft.clone(); let normal_path = path.clone();

@@ -52,7 +52,8 @@ impl Repository {
             .map(|v| v.trim().to_owned()))
     }
     pub(crate) fn history_inputs(&self, token: &Cancel) -> Result<HistoryInputs> {
-        self.review_text(&["rev-parse", "--git-dir"], token)?;
+        // for-each-ref already fails outside a repository, including on the
+        // WSL read path. An empty successful result is valid before first commit.
         let refs = self.review_text(&[
             "for-each-ref",
             "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream)%00%(upstream:remotename)%00%(objecttype)%00%(*objecttype)%00%(HEAD)%00%(upstream:remoteref)%00%(push)",

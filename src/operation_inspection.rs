@@ -9,16 +9,16 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecoveryPresence {
-    pub merge_saved: bool,
-    pub revert_queue: bool,
-    pub revert_saved: bool,
+    merge_saved: Option<bool>,
+    revert_queue: Option<bool>,
+    revert_saved: Option<bool>,
 }
 impl RecoveryPresence {
     // Unreadable records must continue to block unsafe actions, as before.
     const UNKNOWN: Self = Self {
-        merge_saved: true,
-        revert_queue: true,
-        revert_saved: true,
+        merge_saved: None,
+        revert_queue: None,
+        revert_saved: None,
     };
     pub fn read(repo: &Repository, token: &Cancel) -> Self {
         match repo.review_directory(token) {
@@ -28,13 +28,9 @@ impl RecoveryPresence {
     }
     fn read_at(directory: &Path, token: &Cancel) -> Self {
         let presence = Self {
-            merge_saved: crate::merge_saved::read(directory)
-                .map(|r| r.is_some())
-                .unwrap_or(true),
-            revert_queue: crate::revert_operation::Recovery::record_exists_at(directory)
-                .unwrap_or(true),
-            revert_saved: crate::revert_operation::SavedChanges::record_exists_at(directory)
-                .unwrap_or(true),
+            merge_saved: crate::merge_saved::record_exists_at(directory).ok(),
+            revert_queue: crate::revert_operation::Recovery::record_exists_at(directory).ok(),
+            revert_saved: crate::revert_operation::SavedChanges::record_exists_at(directory).ok(),
         };
         if token.cancelled() {
             Self::UNKNOWN
@@ -43,7 +39,18 @@ impl RecoveryPresence {
         }
     }
     pub fn flags(self) -> (bool, bool, bool) {
-        (self.merge_saved, self.revert_queue, self.revert_saved)
+        self.flags_or(true)
+    }
+    /// A failed inspection is not evidence of a recovery record. UI only.
+    pub fn visible_records(self) -> (bool, bool, bool) {
+        self.flags_or(false)
+    }
+    fn flags_or(self, unknown: bool) -> (bool, bool, bool) {
+        (
+            self.merge_saved.unwrap_or(unknown),
+            self.revert_queue.unwrap_or(unknown),
+            self.revert_saved.unwrap_or(unknown),
+        )
     }
 }
 

@@ -223,7 +223,7 @@ impl Review {
                     h_flex()
                         .gap_3()
                         .items_center()
-                        .child(gpui_kit::img("branding/plico.svg").size(px(16.)))
+                        .child(gpui_kit::img(crate::assets::APP_ICON).size(px(16.)))
                         .text_size(cx.theme().font_size)
                         .font_weight(FontWeight::NORMAL)
                         .child(div().min_w_0().truncate().child(title)),

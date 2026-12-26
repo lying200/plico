@@ -1514,6 +1514,20 @@ fn head_membership_includes_merged_sides_but_not_unmerged_branches() {
     f.commit("unmerged side");
     let other = f.git(&["rev-parse", "HEAD"]);
     f.git(&["checkout", "main"]);
+    let only_head = repo.snapshot(Some("HEAD"), 100, None, &t).unwrap();
+    assert_eq!(only_head.tips, [head.clone()]);
+    assert_eq!(only_head.commits.len(), 4);
+    assert_eq!(only_head.commits.len(), only_head.included_in_head.len());
+    assert!(only_head.included_in_head.contains(&side));
+    let selected = repo
+        .snapshot_commits(
+            &[other.clone(), root.clone()],
+            std::slice::from_ref(&head),
+            &t,
+        )
+        .unwrap();
+    assert!(selected.included_in_head.contains(&root));
+    assert!(!selected.included_in_head.contains(&other));
     let all = repo.snapshot(None, 100, None, &t).unwrap();
     for id in [&root, &side, &head] {
         assert!(all.included_in_head.contains(id));

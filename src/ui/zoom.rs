@@ -6,7 +6,13 @@ actions!(review, [ZoomIn, ZoomOut, ResetZoom]);
 
 struct Zoom {
     percent: u16,
-    error: Option<String>,
+    error: Option<ZoomFailure>,
+}
+
+#[derive(Clone)]
+struct ZoomFailure {
+    requested: u16,
+    message: String,
 }
 impl Global for Zoom {}
 
@@ -21,7 +27,10 @@ fn change(value: u16, cx: &mut App) {
     } else {
         layout_preferences::save_zoom(value)
             .err()
-            .map(|e| format!("{}: {e}", t("Settings could not be saved")))
+            .map(|e| ZoomFailure {
+                requested: value,
+                message: format!("{}: {e}", t("Settings could not be saved")),
+            })
     };
     cx.set_global(Zoom {
         percent: if error.is_some() { current } else { value },
@@ -73,7 +82,8 @@ impl Review {
         if value != percent(cx) {
             change(value, cx);
         }
-        cx.global::<Zoom>().error.is_none()
+        // A previous failed write must not veto an unchanged or reverted draft.
+        value == percent(cx)
     }
 
     pub(super) fn init_zoom(window: &mut Window, cx: &mut Context<Self>) {
@@ -89,11 +99,13 @@ impl Review {
             gpui_windows::set_ui_zoom(window, value, cx);
             let error = cx.global::<Zoom>().error.clone();
             if let Some(draft) = &s.settings_draft {
+                // Keep the requested value for retry only in the open dialog.
+                let value = error.map_or(value, |failure| failure.requested);
                 draft.zoom_input.update(cx, |input, cx| {
                     input.set_value(format!("{value}%"), window, cx);
                 });
-            } else if error.is_some() {
-                s.error = error;
+            } else if let Some(failure) = error {
+                s.error = Some(failure.message);
             }
             cx.notify();
         })
@@ -110,12 +122,11 @@ impl Review {
             {
                 return;
             }
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                if let Some(value) = parse_zoom(&input.read(cx).value())
-                    && value != percent(cx)
-                {
-                    change(value, cx);
-                }
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                && let Some(value) = parse_zoom(&input.read(cx).value())
+                && value != percent(cx)
+            {
+                change(value, cx);
             }
             cx.notify();
         })
@@ -127,7 +138,8 @@ impl Review {
         let current = percent(cx);
         let input = &self.settings_draft.as_ref().unwrap().zoom_input;
         let palette = crate::ui_theme::palette(cx);
-        let invalid = parse_zoom(&input.read(cx).value()).is_none();
+        let requested = parse_zoom(&input.read(cx).value());
+        let invalid = requested.is_none();
         let picker = h_flex()
             .w(px(90.))
             .h(px(28.))
@@ -177,7 +189,11 @@ impl Review {
         let error = if invalid {
             Some(t("Enter a whole number from 50 to 400.").to_owned())
         } else {
-            cx.global::<Zoom>().error.clone()
+            cx.global::<Zoom>()
+                .error
+                .as_ref()
+                .filter(|failure| Some(failure.requested) == requested)
+                .map(|failure| failure.message.clone())
         };
         v_flex()
             .gap_1()
@@ -198,7 +214,7 @@ impl Review {
                                 )),
                         )
                     })
-                    .when(current != 100 || invalid, |row| {
+                    .when(current != 100 || requested != Some(100), |row| {
                         row.child(
                             Button::new("zoom-reset")
                                 .ghost()
@@ -238,6 +254,44 @@ mod window_tests {
     use super::*;
     use core::prelude::v1::test;
     use gpui::component::Root;
+
+    #[gpui::test]
+    fn failed_zoom_is_retryable_and_does_not_block_reopened_settings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui::component::init);
+        cx.update(crate::ui::init);
+        let mut view = None;
+        let (_, window) = cx.add_window_view(|w, cx| {
+            let review = cx.new(|cx| Review::new(PathBuf::new(), 100, None, w, cx));
+            view = Some(review.clone());
+            Root::new(review, w, cx)
+        });
+        let view = view.unwrap();
+        window.update(|w, cx| view.update(cx, |s, cx| s.open_settings(w, cx)));
+        window.update(|_, cx| {
+            cx.set_global(Zoom {
+                percent: 100,
+                error: Some(ZoomFailure {
+                    requested: 110,
+                    message: "write failed".into(),
+                }),
+            })
+        });
+        window.update(|w, cx| {
+            view.update(cx, |s, cx| {
+                let draft = s.settings_draft.as_ref().unwrap();
+                assert_eq!(percent(cx), 100);
+                assert_eq!(draft.zoom_input.read(cx).value().as_ref(), "110%");
+                s.close_settings(cx);
+                w.close_dialog(cx);
+                s.open_settings(w, cx);
+                let draft = s.settings_draft.as_ref().unwrap();
+                assert_eq!(draft.zoom_input.read(cx).value().as_ref(), "100%");
+                assert!(s.confirm_zoom(cx));
+            });
+        });
+    }
 
     #[gpui::test]
     fn open_settings_follow_applied_zoom_across_windows_and_cancel(cx: &mut gpui::TestAppContext) {

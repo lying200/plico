@@ -16518,3 +16518,26 @@ Plico 原生双窗口复测位于 `artifacts/settings-scale/audit2/`。同一对
 `invalidPrompt.png` 选择应用后 `rejected.png` 保留错误输入，未切换。
 `enabled.png` 和 `synced.png` 确认预览选项能同步到已打开的另一窗口。
 提示框与参考的窗口类型、内边距仍有差异；磁盘写入失败、跨屏和不同缩放组合未实测。
+
+### 缩放配置写入失败后的恢复
+
+同一 Windows 原生 Rebased 1.1.20、150% DPI、英文深色，临时 Nova main@4080c34
+仅有未跟踪的 .idea。截图在 `artifacts/settings-scale/ref-zoom-io/`。以只允许共享读的方式
+占用测试配置 other.xml，Ctrl+Alt+S 打开外观页（`sa8-0-2.png`），在 Accessibility
+的 Zoom 中将 120% 改为 110% 回车。设置关闭回到项目（`sa10-0-1.png`），
+日志已报写入失败，磁盘仍为 120%。再次打开为 110%（`sa12-0-2.png`），
+解除占用并点 OK 后回到项目（`sa13-0-1.png`），磁盘更新为 110%。
+
+上文同一源码版本的 UISettingsUtils.kt 将比例传给 UISettings.kt 的 currentIdeScale，
+相同比例直接返回，普通模式写 ideScale。内存中的比例与持久化分离。
+Plico 的 `audit3/failedWrite.png`、`audit3/retry.png` 显示写入失败后恢复权限、
+取消并重开，未修改的设置仍被上次错误拦住。`src/ui/zoom.rs` 保留同步保存，
+避免界面与重启后比例不一致。失败的目标值留在当前草稿供重试，恢复原值或取消重开
+不应再阻止确认。
+
+Plico 原生复测使用临时 TreeReview，截图在 `artifacts/settings-scale/audit4p/`。
+用同名空目录阻止测试配置文件写入。快捷键从 100% 调到 110%，`blocked.png` 显示
+输入框保留 110% 和写入错误，确定不能关闭，实际比例仍为 100%。`reset.png` 恢复默认值，
+错误消失。再次触发错误并取消后，`reopen.png` 显示 100%，`confirmed.png` 确认能正常关闭。
+再现失败（`retrying.png`）后移除占位目录，直接点确定，`success.png` 关闭弹窗，
+`saved.png` 重开显示 110%，与磁盘一致。未模拟磁盘空间耗尽。

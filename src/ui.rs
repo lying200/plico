@@ -61,6 +61,8 @@ mod unshallow_notice;
 mod worktree_search;
 mod worktree_sync;
 mod worktrees;
+#[cfg(windows)]
+mod zoom;
 
 use crate::diff_tab::DiffTab;
 use crate::{ui_actions::*, ui_graph::*, ui_style::*};
@@ -90,6 +92,8 @@ use plico::{
 use settings::SettingsDraft;
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 pub fn init(cx: &mut App) {
+    #[cfg(windows)]
+    zoom::init(cx);
     cx.bind_keys([
         KeyBinding::new("f2", EditCommitMessage, Some("History")),
         KeyBinding::new("f2", RenameBranch, Some("BranchPopup")),
@@ -381,6 +385,8 @@ impl Review {
     ) -> Self {
         window.set_window_title(&project_window_title(&path));
         crate::ui_theme::ensure_initialized(cx);
+        #[cfg(windows)]
+        Self::init_zoom(window, cx);
         let focus = cx.focus_handle();
         let history_focus = cx.focus_handle().tab_stop(true);
         let initial_focus = focus.clone();

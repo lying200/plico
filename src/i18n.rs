@@ -1347,6 +1347,17 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Words" => "单词",
         "Characters" => "字符",
         "Appearance" => "外观",
+        "Appearance & Behavior" => "外观与行为",
+        "Editor" => "编辑器",
+        "Accessibility" => "辅助功能",
+        "Zoom:" => "缩放：",
+        "Reset to default" => "恢复默认值",
+        "Alt+Shift+= / Alt+Shift+− to zoom, Alt+Shift+0 to reset." => {
+            "使用 Alt+Shift+= 或 Alt+Shift+− 缩放，Alt+Shift+0 重置。"
+        }
+        "Enter a whole number from 50 to 400." => "请输入 50 到 400 之间的整数。",
+        "UI Font" => "界面字体",
+        "Font" => "字体",
         "Show Line Numbers" => "显示行号",
         "Soft-Wrap" => "自动换行",
         "Side-by-side viewer" => "双栏对比",

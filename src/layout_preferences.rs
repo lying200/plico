@@ -533,6 +533,47 @@ mod appearance_tests {
     }
 }
 
+pub const ZOOM_STEPS: [u16; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
+
+pub fn parse_zoom(value: &str) -> Option<u16> {
+    let value = value.trim();
+    value
+        .strip_suffix('%')
+        .unwrap_or(value)
+        .parse()
+        .ok()
+        .filter(|p| (50..=400).contains(p))
+}
+
+pub fn load_zoom() -> u16 {
+    settings_path()
+        .and_then(|path| std::fs::read_to_string(path.with_file_name("ui-zoom")).ok())
+        .and_then(|value| parse_zoom(&value))
+        .unwrap_or(100)
+}
+
+pub fn save_zoom(percent: u16) -> std::io::Result<()> {
+    if !(50..=400).contains(&percent) {
+        return Err(std::io::Error::other("Invalid zoom level"));
+    }
+    let path = settings_path()
+        .map(|p| p.with_file_name("ui-zoom"))
+        .ok_or_else(|| std::io::Error::other("User configuration directory is unavailable"))?;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(path, percent.to_string())
+}
+
+#[test]
+fn zoom_preferences_validate_custom_and_preset_values() {
+    for value in ZOOM_STEPS {
+        assert_eq!(parse_zoom(&format!(" {value}\n")), Some(value));
+    }
+    assert_eq!(parse_zoom("120%"), Some(120));
+    for invalid in ["", "125%%", "0", "-10", "105.5", "401", "49", "NaN"] {
+        assert_eq!(parse_zoom(invalid), None);
+    }
+}
+
 pub fn load_language() -> crate::i18n::Language {
     let Some(path) = settings_path().map(|p| p.with_file_name("language")) else {
         return Default::default();

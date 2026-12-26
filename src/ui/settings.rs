@@ -13,7 +13,35 @@ enum Page {
     GitLab = 7,
 }
 
+const GROUPS: [(&str, &[(Page, &str)]); 3] = [
+    (
+        "Appearance & Behavior",
+        &[
+            (Page::Appearance, "Appearance"),
+            (Page::Language, "Language"),
+        ],
+    ),
+    (
+        "Editor",
+        &[
+            (Page::EditorFont, "Font"),
+            (Page::EditorTabs, "Editor Tabs"),
+        ],
+    ),
+    (
+        "Version Control",
+        &[
+            (Page::Git, "Git"),
+            (Page::GitHub, "GitHub"),
+            (Page::GitLab, "GitLab"),
+        ],
+    ),
+];
+
 pub(super) struct SettingsDraft {
+    collapsed: [bool; GROUPS.len()],
+    #[cfg(windows)]
+    pub(super) zoom_input: Entity<InputState>,
     fonts: crate::ui_font::Preferences,
     section: Page,
     language: Language,
@@ -90,7 +118,10 @@ impl Review {
         cx.observe(&gitlab, |_, _, cx| cx.notify()).detach();
         self.settings_draft = Some(SettingsDraft {
             fonts: crate::ui_font::Preferences::current(cx),
-            section: Page::Language,
+            section: Page::Appearance,
+            collapsed: [false; GROUPS.len()],
+            #[cfg(windows)]
+            zoom_input: Self::zoom_input(window, cx),
             language: i18n::preference(),
             file_preview: self.file_preview,
             git: None,
@@ -111,7 +142,7 @@ impl Review {
                         t("Settings").to_owned()
                     } else {
                         format!(
-                            "{} — {}",
+                            "{} – {}",
                             t("Settings"),
                             s.repo
                                 .path
@@ -124,21 +155,27 @@ impl Review {
                 .unwrap_or_else(|_| t("Settings").to_owned());
             dialog
                 .title(
-                    div()
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(gpui_kit::img("branding/plico.svg").size(px(16.)))
                         .text_size(cx.theme().font_size)
                         .font_weight(FontWeight::NORMAL)
-                        .child(title),
+                        .child(div().min_w_0().truncate().child(title)),
                 )
+                .pt(px(10.))
                 .pb_0()
+                .pl(px(12.))
                 .w(px(900.).min(window.viewport_size().width - px(32.)))
-                .h(px(650.).min(window.viewport_size().height - px(48.)))
+                .h(px(700.).min(window.viewport_size().height - px(24.)))
                 .centered(true)
                 .overlay_closable(false)
-                .content(move |body, _, cx| {
+                .content(move |body, window, cx| {
                     let panel = body_owner
                         .update(cx, |s, cx| {
                             if s.settings_draft.is_some() {
-                                s.settings_panel(cx).into_any_element()
+                                s.settings_panel(window.viewport_size().width, cx)
+                                    .into_any_element()
                             } else {
                                 div().into_any_element()
                             }
@@ -175,6 +212,11 @@ impl Review {
             return;
         };
         if draft.loading || self.operation.busy() {
+            return;
+        }
+        #[cfg(windows)]
+        if !self.confirm_zoom(cx) {
+            self.select_settings_page(Page::Appearance, window, cx);
             return;
         }
         let fonts = draft.fonts.clone();
@@ -293,7 +335,17 @@ impl Review {
         .detach();
         cx.notify();
     }
-    pub(super) fn settings_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn select_settings_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.settings_draft {
+            draft.section = page;
+            if page == Page::Git {
+                self.open_update_settings(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn settings_panel(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let draft = self
             .settings_draft
             .as_ref()
@@ -307,79 +359,142 @@ impl Review {
                 .git
                 .as_ref()
                 .is_some_and(|git| git.read(cx).modified());
-        let mut navigation = v_flex().w(px(240.)).flex_shrink_0().py_3();
-        for (section, label) in [
-            (Page::Language, "Language"),
-            (Page::Appearance, "Appearance"),
-            (Page::EditorFont, "Editor Font"),
-            (Page::EditorTabs, "Editor Tabs"),
-            (Page::Git, "Git"),
-            (Page::GitHub, "GitHub"),
-            (Page::GitLab, "GitLab"),
-        ] {
-            if section == Page::Git {
-                navigation = navigation.child(
-                    div()
-                        .mt_2()
-                        .px_4()
-                        .py_2()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t("Version Control")),
-                );
-            }
+        let palette = crate::ui_theme::palette(cx);
+        let compact = width < px(860.);
+        let narrow = width < px(600.);
+        let single_column = width < px(440.);
+        let tiny = width < px(310.);
+        let mut short_title = "";
+        let mut navigation = v_flex()
+            .id("settings-navigation")
+            .overflow_y_scroll()
+            .w(if narrow {
+                px(138.)
+            } else if compact {
+                px(192.)
+            } else {
+                px(242.)
+            })
+            .flex_shrink_0()
+            .py_2();
+        let mut title = String::new();
+        for (index, (group, pages)) in GROUPS.into_iter().enumerate() {
+            let closed = draft.collapsed[index];
+            let arrow = if closed {
+                "chevronRight_dark.svg"
+            } else {
+                "chevronDown_dark.svg"
+            };
             navigation = navigation.child(
-                Button::new(("settings-section", section as usize))
+                Button::new(("settings-group", index))
                     .ghost()
-                    .h(text_row_height(26., 7., cx))
                     .rounded(px(0.))
-                    .accessibility_label(t(label))
+                    .flex_shrink_0()
+                    .h(text_row_height(25., 6., cx))
+                    .px_1()
+                    .accessibility_label(t(group))
                     .child(
-                        div()
+                        h_flex()
                             .w_full()
-                            .pl(if section == Page::Language {
-                                px(4.)
-                            } else {
-                                px(28.)
-                            })
-                            .child(t(label)),
+                            .pl_1()
+                            .gap_1()
+                            .child(jb_icon(arrow).size(px(16.)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(t(group)),
+                            ),
                     )
-                    .selected(draft.section == section)
-                    .when(draft.section == section, |b| {
-                        b.bg(rgb(crate::ui_theme::palette(cx).selection))
-                    })
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if let Some(draft) = &mut s.settings_draft {
-                            draft.section = section;
-                        }
-                        if section == Page::Git {
-                            s.open_update_settings(w, cx);
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(d) = &mut s.settings_draft {
+                            d.collapsed[index] = !d.collapsed[index];
                         }
                         cx.notify();
                     })),
             );
+            for &(section, label) in pages {
+                let selected = draft.section == section;
+                if selected {
+                    short_title = t(label);
+                    title = format!("{}  ›  {}", t(group), t(label));
+                }
+                if closed {
+                    continue;
+                }
+                navigation = navigation.child(
+                    Button::new(("settings-section", section as usize))
+                        .ghost()
+                        .flex_shrink_0()
+                        .px_0()
+                        .h(text_row_height(25., 6., cx))
+                        .rounded(px(0.))
+                        .accessibility_label(t(label))
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .pl(if narrow { px(22.) } else { px(48.) })
+                                .child(t(label)),
+                        )
+                        .selected(selected)
+                        .when(selected, |b| b.bg(rgb(palette.selection)))
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.select_settings_page(section, w, cx)),
+                        ),
+                );
+            }
         }
-        let title = match draft.section {
-            Page::Appearance => t("Appearance").to_owned(),
-            Page::EditorFont => t("Editor Font").to_owned(),
-            Page::EditorTabs => t("Editor Tabs").to_owned(),
-            Page::Git => format!("{}  ›  Git", t("Version Control")),
-            Page::GitHub => format!("{}  ›  GitHub", t("Version Control")),
-            Page::GitLab => format!("{}  ›  GitLab", t("Version Control")),
-            Page::Language => t("Language").to_owned(),
+        let heading = |name| {
+            h_flex()
+                .gap_2()
+                .mt_2()
+                .child(t(name))
+                .child(div().h(px(1.)).flex_1().bg(rgb(palette.border)))
         };
         let mut content = v_flex()
-            .flex_1()
+            .w_full()
             .min_w_0()
-            .px_5()
+            .px(if narrow { px(8.) } else { px(16.) })
             .pt_3()
             .pb_4()
-            .gap_5()
-            .child(
-                div()
-                    .text_size(cx.theme().font_size)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            );
+            .gap_4()
+            .when(!single_column, |v| {
+                v.child(
+                    div()
+                        .text_size(cx.theme().font_size)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+            })
+            .when(single_column, |v| {
+                let owner = cx.entity().downgrade();
+                v.child(
+                    Button::new("settings-page")
+                        .max_w_full()
+                        .label(short_title)
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |mut menu, window, _| {
+                            menu = menu
+                                .scrollable(true)
+                                .max_h(window.viewport_size().height - px(32.));
+                            for (_, pages) in GROUPS {
+                                for &(page, name) in pages {
+                                    let owner = owner.clone();
+                                    menu = menu.item(PopupMenuItem::new(t(name)).on_click(
+                                        move |_, w, cx| {
+                                            let _ = owner.update(cx, |s, cx| {
+                                                s.select_settings_page(page, w, cx)
+                                            });
+                                        },
+                                    ));
+                                }
+                            }
+                            menu
+                        }),
+                )
+            });
         content = match draft.section {
             Page::Appearance | Page::EditorFont => {
                 let editor = draft.section == Page::EditorFont;
@@ -398,9 +513,9 @@ impl Review {
                 if !editor {
                     let theme_owner = owner.clone();
                     content = content.child(
-                        h_flex().gap_3().items_center().child(t("Theme:")).child(
+                        h_flex().flex_wrap().gap_2().items_center().child(t("Theme:")).child(
                             Button::new("appearance-theme")
-                                .w(px(260.))
+                                .w(px(182.)).max_w_full().h(px(28.))
                                 .label(crate::ui_theme::current(cx).label())
                                 .dropdown_caret(true)
                                 .dropdown_menu(move |mut menu, _, cx| {
@@ -427,12 +542,15 @@ impl Review {
                                 }),
                         ),
                     );
+                    #[cfg(windows)]
+                    {content = content.child(heading("Accessibility")).child(self.zoom_control(compact,cx));}
+                    content = content.child(heading("UI Font"));
                 }
                 content
                     .child(
-                        h_flex().gap_3().items_center().child(t("Font:")).child(
+                        h_flex().flex_wrap().gap_2().items_center().child(t("Font:")).child(
                             Button::new("font-family")
-                                .w(px(260.))
+                                .w(px(260.)).max_w_full().h(px(28.))
                                 .label(family.clone())
                                 .dropdown_caret(true)
                                 .dropdown_menu(move |mut menu, _, cx| {
@@ -463,12 +581,9 @@ impl Review {
                                     }
                                     menu
                                 }),
-                        ),
-                    )
-                    .child(
-                        h_flex().gap_3().items_center().child(t("Size:")).child(
+                        ).child(t("Size:")).child(
                             Button::new("font-size")
-                                .w(px(90.))
+                                .w(px(90.)).h(px(28.))
                                 .label(size.to_string())
                                 .dropdown_caret(true)
                                 .dropdown_menu(move |mut menu, _, _| {
@@ -496,7 +611,7 @@ impl Review {
                                 }),
                         ),
                     )
-                    .child(div().text_color(rgb(crate::ui_theme::palette(cx).muted)).child(t("Preview")))
+                    .child(heading("Preview"))
                     .child(
                         div()
                             .p_3()
@@ -590,9 +705,18 @@ impl Review {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(navigation)
-                    .child(div().w(px(1.)).bg(rgb(crate::ui_theme::palette(cx).border)))
-                    .child(content),
+                    .when(!single_column, |v| {
+                        v.child(navigation)
+                            .child(div().w(px(1.)).bg(rgb(palette.border)))
+                    })
+                    .child(
+                        div()
+                            .id(("settings-content", draft.section as usize))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .child(content),
+                    ),
             )
             .when_some(draft.error.clone(), |v, error| {
                 v.child(
@@ -604,9 +728,10 @@ impl Review {
             })
             .child(
                 h_flex()
-                    .h(px(50.))
-                    .px_4()
-                    .gap_3()
+                    .h(if tiny { px(34.) } else { px(50.) })
+                    .flex_shrink_0()
+                    .px(if tiny { px(3.) } else { px(16.) })
+                    .gap(if tiny { px(3.) } else { px(12.) })
                     .items_center()
                     .justify_end()
                     .border_t_1()
@@ -614,7 +739,9 @@ impl Review {
                     .child(
                         Button::new("settings-ok")
                             .primary()
-                            .min_w(px(72.))
+                            .when(!tiny, |button| button.min_w(px(72.)))
+                            .when(tiny, |button| button.px_1())
+                            .h(px(28.))
                             .label(t("OK"))
                             .disabled(draft.loading || self.operation.busy())
                             .on_click(cx.listener(|s, _, w, cx| {
@@ -626,7 +753,9 @@ impl Review {
                     )
                     .child(
                         Button::new("close-settings")
-                            .min_w(px(72.))
+                            .when(!tiny, |button| button.min_w(px(72.)))
+                            .when(tiny, |button| button.px_1())
+                            .h(px(28.))
                             .label(t("Cancel"))
                             .on_click(cx.listener(|s, _, w, cx| {
                                 s.close_settings(cx);
@@ -635,7 +764,9 @@ impl Review {
                     )
                     .child(
                         Button::new("settings-apply")
-                            .min_w(px(72.))
+                            .when(!tiny, |button| button.min_w(px(72.)))
+                            .when(tiny, |button| button.px_1())
+                            .h(px(28.))
                             .label(t("Apply"))
                             .disabled(!modified || draft.loading || self.operation.busy())
                             .on_click(cx.listener(|s, _, w, cx| s.apply_settings(false, w, cx))),

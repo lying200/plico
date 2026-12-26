@@ -4847,6 +4847,7 @@ dependencies = [
  "getrandom 0.3.4",
  "gpui-component",
  "gpui-kit",
+ "gpui-pre-windows",
  "ignore",
  "notify",
  "regex",

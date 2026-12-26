@@ -51,6 +51,7 @@ pub struct WindowsWindowState {
     pub appearance: Cell<WindowAppearance>,
     pub background_appearance: Cell<WindowBackgroundAppearance>,
     pub scale_factor: Cell<f32>,
+    pub ui_zoom: Cell<f32>,
     pub restore_from_minimized: Cell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
 
     pub callbacks: Callbacks,
@@ -166,6 +167,7 @@ impl WindowsWindowState {
             appearance: Cell::new(appearance),
             background_appearance: Cell::new(WindowBackgroundAppearance::Opaque),
             scale_factor: Cell::new(scale_factor),
+            ui_zoom: Cell::new(1.0),
             restore_from_minimized: Cell::new(restore_from_minimized),
             min_size,
             callbacks,
@@ -226,7 +228,7 @@ impl WindowsWindowState {
             calculate_client_rect(
                 placement.rcNormalPosition,
                 &self.border_offset,
-                self.scale_factor.get(),
+                self.scale_factor.get() / self.ui_zoom.get(),
             ),
             placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
         )
@@ -588,8 +590,42 @@ impl WindowsWindow {
             }));
         }
 
+        ZOOM_WINDOWS.with_borrow_mut(|windows| {
+            windows.insert(this.handle.window_id(), Rc::downgrade(&this));
+        });
         Ok(Self(this))
     }
+}
+
+// Keep the lookup on the UI thread. A test or foreign platform handle must
+// never be interpreted as a pointer to WindowsWindowInner.
+thread_local! {
+    static ZOOM_WINDOWS: RefCell<std::collections::HashMap<WindowId, Weak<WindowsWindowInner>>> =
+        RefCell::default();
+}
+
+/// Scale the drawable client area and its input coordinates together.
+/// The physical swap chain, the monitor DPI and window placement stay intact.
+pub fn set_ui_zoom(window: &mut Window, percent: u16, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let Some(inner) = ZOOM_WINDOWS.with_borrow(|windows| windows.get(&id).and_then(Weak::upgrade))
+    else { return };
+    let state = &inner.state;
+    let zoom = percent as f32 / 100.0;
+    if percent == 0 || state.ui_zoom.get() == zoom {
+        return;
+    }
+    let physical = state.logical_size.get().to_device_pixels(state.scale_factor.get());
+    let dpi = unsafe { GetDpiForWindow(inner.hwnd) };
+    if dpi == 0 {
+        return;
+    }
+    let scale = dpi as f32 / USER_DEFAULT_SCREEN_DPI as f32 * zoom;
+    state.ui_zoom.set(zoom);
+    state.scale_factor.set(scale);
+    state.logical_size.set(physical.to_pixels(scale));
+    state.direct_manipulation.set_scale_factor(scale);
+    window.bounds_changed(cx);
 }
 
 impl rwh::HasWindowHandle for WindowsWindow {
@@ -610,6 +646,9 @@ impl rwh::HasDisplayHandle for WindowsWindow {
 
 impl Drop for WindowsWindow {
     fn drop(&mut self) {
+        ZOOM_WINDOWS.with_borrow_mut(|windows| {
+            windows.remove(&self.handle.window_id());
+        });
         self.0.dialog_owner.close();
         unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the

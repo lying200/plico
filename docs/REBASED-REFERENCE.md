@@ -16430,3 +16430,58 @@ src/ui.rs 使用 GPUI Windows 已提供的 MouseButton::Navigate 分派同一 Ba
 编辑器外观也有剩余像素差异。Plico 编辑与审阅共用项目导航是此前明确的产品目标，
 底部预览返回仍保留当前筛选并尊重用户关闭。未验证物理侧键硬件、新一轮 WSL 原生、
 Rebased 浅色中文界面；Windows 侧键使用原生窗口的 GPUI 输入派发验证。
+
+## 整窗缩放与设置导航
+
+Windows 150% 独立桌面，Rebased 1.1.20（262.10968.SNAPSHOT），Islands Dark、英文。
+独立 TreeReview 仓库 main@6a71c99，有未跟踪的 zed/.hidden/inner/ok.txt，无 Git 写操作。
+`artifacts/settings-scale/ref/` 下的实机截图按操作命名。
+
+- `zmKey-0-0.png` → Ctrl+Alt+S → `zmStart-0-1.png`。设置获得焦点，标题为图标、设置和项目名。
+  900×700 逻辑像素，约 242 宽导航树，粗体父节点、缩进子项、25 高整行蓝色选中。
+  右侧为分组面包屑、主题、带横线的 Accessibility 和缩进的 Zoom 百分比框及快捷键提示。
+  底部独立分隔线，右侧依次 OK、Cancel、Apply，未修改时 Apply 灰显。
+- 操作缩放组合框从 100% 选 125%（`zz2-0-1.png`），弹窗内容即时放大；
+  Cancel 返回 Log（`zAfter-0-0.png`），重开仍为 125%（`zAgain-0-1.png`）。
+  选回 100%（`z100-0-1.png`），Apply、OK 返回主窗口（`zRest-0-0.png`）。
+  实机快捷键单独触发缩放、跨屏、非法输入及重启持久化未确认。
+
+对照 detachhead/rebased@ce76b45f93425c39f2a211f1174e6679c9ece0aa
+（源码快照与安装构建不假定完全一致），路径相对 `platform/platform-impl/src/com/intellij/`。
+`accessibility/AccessibilityConfigurable.kt` 校验百分比、更新 ideScale 并异步通知 UI，非默认显示重置。
+`ide/actions/IdeScaleTransformer.kt` 定义普通模式 70/80/90/100/110/125/150/175/200 九档，
+`ZoomIdeAction.kt` 按相邻档与默认值更新，边界禁用。`openapi/options/newEditor/` 中
+`SettingsTreeView.java` 管理树选择，`SettingsEditor.java` 同步面包屑，
+`SettingsDialog.java` 生成底部操作，OK 应用成功才关闭，Cancel 委托编辑器。
+
+Plico 映射到 `src/ui/settings.rs` 分组和设置草稿、`src/ui/zoom.rs` 缩放动作及
+`vendor/gpui-pre-windows` 的 DPI 与逻辑视口换算。保留嵌入式模态弹窗，只列可操作的页面，
+沿用不设设置搜索的约定。按实机行为即时保存并同步所有窗口，取消不回滚已生效的缩放。
+界面和编辑器的基础字号保持独立。
+
+补测组合框输入 120 并回车，重开显示 120%（`zcRet-0-1.png`），输入 0 后重开仍为
+120%（`zcLast-0-1.png`），右侧有 Reset to default 链接。探针点击链接未触发恢复，
+重置以 `AccessibilityConfigurable.kt` 的设置默认模型项为依据。普通模式源码解析可选
+百分号和正整数，快捷键从自定义值跳到相邻预设。`platform/editor-ui-api/src/com/intellij/ide/ui/`
+的 `UISettings.kt` 与 `NotRoamableUiSettings.kt` 保存设备级设置。Plico 出于小窗口可操作性和
+渲染限制，对自定义值增加 50%–400% 范围限制，九档菜单和 100% 重置保持一致。
+
+Plico Windows 原生程序，同一 TreeReview、150% DPI、2100×1500 客户区，截图在
+`artifacts/settings-scale/`。测试使用独立的配置目录，未修改日常设置。
+
+- 英文深色 `zoom2/plus2.png` 对照 `ref/zz2-0-1.png`。Ctrl+Alt+S 打开外观页，
+  标题、分组树、整行选择、面包屑、主题、辅助功能、单行字体与字号、底部按钮已经核对。
+  `zoom2/editorCollapsed.png` 与 `zoom2/editorFont.png` 覆盖折叠与切页。
+  缩放从 100% 经 110% 到 125%，重置链接出现，单改缩放不会启用 Apply。
+  `zoom2/cancel.png` 取消后仍放大，Alt+Shift+- 后重开为 110%（`zoom2/ret110.png`）。
+- `zoom2/log125.png` 点击提交，双击文件进入 `zoom2/diff125.png`，
+  `zoom2/tree125.png` 和 `zoom2/navigation125.png` 核对侧栏、目录树和 Git 菜单命中。
+  `zoom2/extreme.png` 在 1440×1080 客户区、400% 下改用单列页面选择器和紧凑底栏，
+  Alt+Shift+0 回到 `zoom2/reset.png`。超小视口需要滚动，未做滚动自动化。
+- 新进程使用上一进程保存的比例文件，中文 `zoom3/restart125.png` 显示 125%。
+  切浅色后的 `zoom3/dropdown.png` 显示九档与选中标记。输入 120 回车重开为
+  `zoom3/custom120.png`，输入 0 保持原比例并显示错误（`zoom3/bad.png`），
+  点击恢复默认值后框内为 100%，链接消失（`zoom3/default.png`）。
+
+剩余差异包括模态层与原生独立窗口、精简导航、主题及字体控件间距、弹出列表位置。
+未实测跨不同 DPI 的物理显示器切换、不同键盘布局、超大基础字号组合或中文输入法候选框位置。

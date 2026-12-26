@@ -1,4 +1,4 @@
-//! Shared window/editor commands. Key bindings are installed by ui::init.
+//! Shared window/editor commands. Defaults and user shortcuts live in keymap.
 use gpui_kit::actions;
 
 actions!(
@@ -29,6 +29,11 @@ actions!(
         CopyHash,
         EditCommitMessage,
         Find,
+        GoToDefinition,
+        SearchEverywhere,
+        ShowProject,
+        ShowCommit,
+        ShowStashes,
         FindInFiles
     ]
 );

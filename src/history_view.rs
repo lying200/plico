@@ -145,18 +145,7 @@ impl HistoryView {
         restore: Option<ReadingState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.bind_keys([
-            KeyBinding::new(
-                "f4",
-                crate::ui_actions::JumpToSource,
-                Some("SelectionHistoryWindow"),
-            ),
-            KeyBinding::new("escape", CloseHistory, Some("SelectionHistoryWindow")),
-            KeyBinding::new("up", PreviousRevision, Some("FileHistory")),
-            KeyBinding::new("down", NextRevision, Some("FileHistory")),
-            KeyBinding::new("shift-up", ExtendPreviousRevision, Some("FileHistory")),
-            KeyBinding::new("shift-down", ExtendNextRevision, Some("FileHistory")),
-        ]);
+        crate::keymap::init(cx);
         let mode = restore.as_ref().map(|s| s.mode).unwrap_or(DiffMode::Split);
         let limit = restore
             .as_ref()
@@ -1462,6 +1451,11 @@ impl HistoryView {
         } else {
             title
         };
+        let shortcut_scope = if self.selection.is_some() {
+            "SelectionHistoryWindow"
+        } else {
+            "Review"
+        };
         let selection_lines = self
             .selection
             .as_ref()
@@ -1482,7 +1476,12 @@ impl HistoryView {
                             .ghost()
                             .small()
                             .icon(Icon::default().path("jb/up_dark.svg"))
-                            .tooltip(t("Previous change (Shift+F7)"))
+                            .tooltip(crate::keymap::hint(
+                                t("Previous change"),
+                                shortcut_scope,
+                                &crate::ui_actions::PreviousChange,
+                                cx,
+                            ))
                             .disabled(self.viewer.is_none())
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if let Some(viewer) = &s.viewer {
@@ -1495,7 +1494,12 @@ impl HistoryView {
                             .ghost()
                             .small()
                             .icon(Icon::default().path("jb/down_dark.svg"))
-                            .tooltip(t("Next change (F7)"))
+                            .tooltip(crate::keymap::hint(
+                                t("Next change"),
+                                shortcut_scope,
+                                &crate::ui_actions::NextChange,
+                                cx,
+                            ))
                             .disabled(self.viewer.is_none())
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if let Some(viewer) = &s.viewer {
@@ -1508,7 +1512,12 @@ impl HistoryView {
                             .ghost()
                             .small()
                             .icon(Icon::default().path("jb/edit_dark.svg"))
-                            .tooltip(t("Jump to Source · F4"))
+                            .tooltip(crate::keymap::hint(
+                                t("Jump to Source"),
+                                shortcut_scope,
+                                &crate::ui_actions::JumpToSource,
+                                cx,
+                            ))
                             .disabled(self.source_request(cx).is_none())
                             .on_click(|_, window, cx| {
                                 window

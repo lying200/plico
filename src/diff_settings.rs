@@ -104,7 +104,8 @@ impl RenderOnce for ModeSelector {
             .flex_shrink_0()
             .track_focus(&focus)
             .tab_stop(true)
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+            .key_context("DiffMode")
+            .on_action(move |event: &crate::keymap::LocalKey, _, cx| {
                 let modifiers = &event.keystroke.modifiers;
                 if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
                     return;

@@ -80,6 +80,28 @@ impl Documents {
             .get(&(root.to_path_buf(), path.to_path_buf()))
             .and_then(WeakEntity::upgrade)
     }
+    /// Called only after the project write gate has flushed pending edits and
+    /// the filesystem rename succeeded. Retain the editor's selection and undo.
+    pub(crate) fn relocate_saved(&self, root: &Path, old: &Path, new: &Path, cx: &mut App) {
+        let key = (root.to_owned(), old.to_owned());
+        let Some(editing) = self.get(root, old) else {
+            return;
+        };
+        if editing.read(cx).pending(cx) {
+            return;
+        }
+        self.entries.borrow_mut().remove(&key);
+        self.drafts.borrow_mut().remove(&key);
+        self.entries
+            .borrow_mut()
+            .insert((root.to_owned(), new.to_owned()), editing.downgrade());
+        editing.update(cx, |s, cx| {
+            s.idle = Task::ready(());
+            s.external = Default::default();
+            s.path = new.to_owned();
+            cx.notify();
+        });
+    }
     /// Resolve on the UI thread after asynchronous IO, so a second surface
     /// cannot replace a live document with a stale disk snapshot.
     pub fn get_or_create(
@@ -100,7 +122,7 @@ impl Documents {
         {
             let mut entries = self.entries.borrow_mut();
             entries.retain(|_, weak| weak.upgrade().is_some());
-            entries.insert(key.clone(), editing.downgrade());
+            entries.insert(key, editing.downgrade());
         }
         let listener = Rc::downgrade(&self.saved_listener);
         cx.subscribe(&editing, move |_, _: &Saved, cx| {
@@ -123,8 +145,11 @@ impl Documents {
             let Some(pending) = pending.upgrade() else {
                 return;
             };
-            if document.read(cx).pending(cx) {
-                pending.borrow_mut().insert(key.clone(), document);
+            // A saved document can have moved since its editor was created.
+            let state = document.read(cx);
+            let key = (state.root.clone(), state.path.clone());
+            if state.pending(cx) {
+                pending.borrow_mut().insert(key, document);
             } else {
                 pending.borrow_mut().remove(&key);
             }
@@ -414,6 +439,56 @@ mod reload_tests {
                     )
                     .is_some_and(|d| d.read(cx).pending(cx))
             )
+        });
+    }
+    #[gpui::test]
+    fn drafts_follow_a_renamed_document_even_after_reusing_the_old_path(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::path::Path;
+        cx.update(gpui::component::init);
+        let documents = Documents::default();
+        let mut docs = vec![];
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            for _ in 0..2 {
+                if !docs.is_empty() {
+                    documents.relocate_saved(
+                        Path::new("fixture"),
+                        Path::new("a.txt"),
+                        Path::new("b.txt"),
+                        cx,
+                    );
+                }
+                docs.push(documents.get_or_create(
+                    "fixture".into(),
+                    "a.txt".into(),
+                    Document::new(b"plain".to_vec()).unwrap(),
+                    |text, cx| {
+                        cx.new(|cx| EditorState::new(window, cx).default_value(text.to_owned()))
+                    },
+                    cx,
+                ));
+            }
+            Root::new(cx.new(|_| Empty), window, cx)
+        });
+        cx.update(|window, cx| {
+            for (i, doc) in docs.iter().enumerate() {
+                let editor = doc.read(cx).editor.clone();
+                editor.update(cx, |e, cx| e.set_value(format!("draft-{i}"), window, cx));
+                doc.update(cx, |_, cx| cx.notify());
+            }
+        });
+        drop(docs);
+        cx.update(|_, cx| {
+            for (i, path) in ["b.txt", "a.txt"].iter().enumerate() {
+                let doc = documents
+                    .get(Path::new("fixture"), Path::new(path))
+                    .unwrap();
+                assert_eq!(
+                    doc.read(cx).editor.read(cx).text().to_string(),
+                    format!("draft-{i}")
+                );
+            }
         });
     }
     #[gpui::test]

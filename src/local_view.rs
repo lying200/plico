@@ -92,15 +92,7 @@ impl LocalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.bind_keys([
-            KeyBinding::new("enter", ShowDiff, Some("LocalChanges")),
-            KeyBinding::new("ctrl-d", ShowDiff, Some("LocalChanges")),
-            KeyBinding::new("down", NextFile, Some("LocalChanges")),
-            KeyBinding::new("up", PreviousFile, Some("LocalChanges")),
-            KeyBinding::new("ctrl-f5", Refresh, Some("LocalChanges")),
-            KeyBinding::new("ctrl-alt-z", Rollback, Some("LocalChanges")),
-            KeyBinding::new("ctrl-alt-p", ToggleDirectory, Some("LocalChanges")),
-        ]);
+        crate::keymap::init(cx);
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(t("Commit message")));
         cx.subscribe_in(&input, window, |s, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -514,12 +506,12 @@ impl Render for LocalView {
             .on_action(cx.listener(|s,_:&Rollback,_,cx|s.request_rollback(cx)))
             .on_action(cx.listener(|s,_:&ToggleDirectory,_,cx|s.toggle_directory(cx)))
             .child(h_flex().h(px(32.)).flex_shrink_0().px_2().gap_1()
-                .child(Button::new("local-refresh").ghost().small().icon(icon("jb/refresh_dark.svg")).tooltip(t("Refresh"))
+                .child(Button::new("local-refresh").ghost().small().icon(icon("jb/refresh_dark.svg")).tooltip(crate::keymap::hint(t("Refresh"), "LocalChanges", &Refresh, cx))
                     .loading(self.refresh.read(cx).feedback())
                     .disabled(self.write_token.is_some()).on_click(cx.listener(|s,_,_,cx|s.refresh(cx))))
-                .child(Button::new("local-rollback").ghost().small().icon(icon("jb/rollback_dark.svg")).tooltip(t("Rollback… · Ctrl+Alt+Z"))
+                .child(Button::new("local-rollback").ghost().small().icon(icon("jb/rollback_dark.svg")).tooltip(crate::keymap::hint(t("Rollback…"), "LocalChanges", &Rollback, cx))
                     .disabled(!self.can_rollback(cx)).on_click(cx.listener(|s,_,_,cx|s.request_rollback(cx))))
-                .child(Button::new("local-diff").ghost().small().icon(icon("jb/diff_dark.svg")).tooltip(t("Show Diff · Ctrl+D"))
+                .child(Button::new("local-diff").ghost().small().icon(icon("jb/diff_dark.svg")).tooltip(crate::keymap::hint(t("Show Diff"), "LocalChanges", &ShowDiff, cx))
                     .disabled(self.preview_loading(cx) || self.error.is_some() || self.model.selected().is_none() || self.model.selected().is_some_and(|i|self.model.files()[i].area==plico::git::Area::Ignored)).on_click(cx.listener(|s,_,_,cx|s.show_diff(cx))))
                 .child(self.view_options(cx))
                 .child(div().w(px(1.)).h(px(20.)).bg(rgb(crate::ui_theme::color(cx, 0x393b40, 0xdddfe4))))

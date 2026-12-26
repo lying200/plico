@@ -349,6 +349,7 @@ impl Review {
         if self.project_view.is_none() {
             let view =
                 cx.new(|cx| crate::project_view::ProjectView::new(self.repo.path.clone(), cx));
+            self.subscribe_project_files(&view, window, cx);
             cx.subscribe_in(
                 &view,
                 window,

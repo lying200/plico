@@ -362,7 +362,8 @@ impl Review {
                             div()
                                 .h(px(540.).min(w.viewport_size().height * 0.6))
                                 .overflow_hidden()
-                                .capture_key_down(|e, w, cx| {
+                                .key_context("DefinitionPreview")
+                                .on_action(|e: &crate::keymap::LocalKey, w, cx| {
                                     let k = &e.keystroke;
                                     if k.key == "left" && k.modifiers.control && k.modifiers.alt {
                                         w.close_dialog(cx);

@@ -5,7 +5,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
-    input::{Enter, Escape, Textarea, TextareaState},
+    input::{Textarea, TextareaState},
     popover::Popover,
     v_flex,
 };
@@ -43,11 +43,7 @@ impl PathsMenu {
         self.open
     }
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        cx.bind_keys([
-            KeyBinding::new("up", PreviousPathItem, Some("PathsFilterMenu")),
-            KeyBinding::new("down", NextPathItem, Some("PathsFilterMenu")),
-            KeyBinding::new("enter", ChoosePathItem, Some("PathsFilterMenu")),
-        ]);
+        crate::keymap::init(cx);
         Self {
             root,
             roots: Default::default(),
@@ -412,10 +408,29 @@ impl PathsMenu {
             .text_size(rems(1.))
             .text_color(rgb(crate::ui_theme::color(cx, 0xd1d3d9, 0x000000)));
         if let Some(editor) = &self.editor {
-            body = body.w(px(430.))
-                .child(div().bg(rgb(crate::ui_theme::color(cx, 0x191a1c, 0xffffff))).p(px(2.)).child(Textarea::new(editor).h(px(52.)).appearance(false)))
-                .child(div().border_t_1().border_color(rgb(crate::ui_theme::color(cx, 0x393b40, 0xdddfe4))).px_2().py_2().text_size(px(11.)).text_color(rgb(crate::ui_theme::color(cx, 0x9fa2a8, 0x5f6269)))
-                    .child(t("Select one or more values separated with new lines, use Ctrl+Enter to finish")));
+            body = body
+                .w(px(430.))
+                .child(
+                    div()
+                        .bg(rgb(crate::ui_theme::color(cx, 0x191a1c, 0xffffff)))
+                        .p(px(2.))
+                        .child(Textarea::new(editor).h(px(52.)).appearance(false)),
+                )
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(rgb(crate::ui_theme::color(cx, 0x393b40, 0xdddfe4)))
+                        .px_2()
+                        .py_2()
+                        .text_size(px(11.))
+                        .text_color(rgb(crate::ui_theme::color(cx, 0x9fa2a8, 0x5f6269)))
+                        .child(crate::keymap::local_hint(
+                            crate::keymap::text(("Enter one value per line", "每行输入一个值")),
+                            "PathsFilterEditor",
+                            "Confirm",
+                            cx,
+                        )),
+                );
         } else {
             body = body
                 .w(px(200.))
@@ -501,25 +516,10 @@ impl PathsMenu {
                     .child(error.clone()),
             );
         }
-        body.capture_action(cx.listener(|s, action: &Enter, _, cx| {
-            if action.secondary {
-                if s.editor.is_some() {
-                    s.confirm(cx);
-                } else if (s.root_start()..s.root_start() + s.root_count()).contains(&s.menu_index)
-                {
-                    let root = s.roots.entries[s.menu_index - s.root_start()].0.clone();
-                    s.choose_root(root, true, cx);
-                }
-                cx.stop_propagation();
-            } else {
-                cx.propagate();
-            }
-        }))
-        .capture_action(cx.listener(|s, _: &Escape, _, cx| {
-            s.dismiss(cx);
-            cx.stop_propagation();
-        }))
-        .capture_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
+        body.when(self.editor.is_some(), |body| {
+            body.key_context("PathsFilterEditor")
+        })
+        .on_action(cx.listener(|s, event: &crate::keymap::LocalKey, _, cx| {
             if event.keystroke.key == "enter" && event.keystroke.modifiers.control {
                 if s.editor.is_some() {
                     s.confirm(cx);

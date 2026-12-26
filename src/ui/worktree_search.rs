@@ -526,13 +526,21 @@ impl Render for Panel {
             .text_size(px(12.))
             .capture_action(cx.listener(|s, _: &MoveDown, _, cx| s.select(true, cx)))
             .capture_action(cx.listener(|s, _: &MoveUp, _, cx| s.select(false, cx)))
-            .capture_action(cx.listener(|s, key: &Enter, w, cx| {
-                cx.stop_propagation();
-                if key.secondary && !s.files_only {
-                    s.send_to_find(w, cx);
-                } else {
+            .key_context("SearchPanel")
+            .on_action(cx.listener(|s, _: &crate::keymap::LocalKey, w, cx| {
+                if s.files_only {
                     s.open(s.selected, w, cx);
+                } else {
+                    s.send_to_find(w, cx);
                 }
+            }))
+            .capture_action(cx.listener(|s, key: &Enter, w, cx| {
+                if key.secondary {
+                    cx.propagate();
+                    return;
+                }
+                cx.stop_propagation();
+                s.open(s.selected, w, cx);
             }));
         if self.files_only {
             return self.file_list(panel, query, w, cx);
@@ -606,7 +614,7 @@ impl Render for Panel {
                             .truncate()
                             .when(current.is_some(), |v| v.child(status.clone())),
                     )
-                    .child("Ctrl+Enter")
+                    .child(crate::keymap::local_hint("", "SearchPanel", "Results", cx))
                     .child(
                         Button::new("search-open")
                             .h(px(28.))

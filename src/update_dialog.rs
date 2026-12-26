@@ -11,13 +11,6 @@ use plico::{
 };
 
 actions!(push_update, [NextControl, PreviousControl, ActivateControl]);
-pub fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("tab", NextControl, Some("PushUpdate")),
-        KeyBinding::new("shift-tab", PreviousControl, Some("PushUpdate")),
-        KeyBinding::new("space", ActivateControl, Some("PushUpdate")),
-    ]);
-}
 
 pub struct UpdateDialog {
     pending: Option<Pending>,
@@ -153,7 +146,7 @@ impl Render for UpdateDialog {
                     )
                     .child(div().flex_1().min_w_0().child(t(warning))),
             )
-            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+            .on_action(cx.listener(|s, event: &crate::keymap::LocalKey, w, cx| {
                 let actions = s.actions();
                 match event.keystroke.key.as_str() {
                     "escape" => s.answer(Action::Cancel, w, cx),
@@ -200,6 +193,7 @@ impl Render for UpdateFooter {
     }
 }
 pub fn show(pending: Pending, window: &mut Window, cx: &mut App) -> Entity<UpdateDialog> {
+    crate::keymap::init(cx);
     let prompt = pending.prompt;
     let dialog = cx.new(|cx| {
         let mut state = UpdateDialog {

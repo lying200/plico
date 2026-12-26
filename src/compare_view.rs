@@ -113,17 +113,7 @@ impl CompareView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.bind_keys([
-            KeyBinding::new("ctrl-alt-p", ToggleDirectory, Some("VersionCompare")),
-            KeyBinding::new("enter", Activate, Some("VersionCompare")),
-            KeyBinding::new("right", Expand, Some("VersionCompare")),
-            KeyBinding::new("left", Collapse, Some("VersionCompare")),
-            KeyBinding::new("ctrl-d", ShowDiff, Some("VersionCompare")),
-            KeyBinding::new("down", Next, Some("VersionCompare")),
-            KeyBinding::new("up", Previous, Some("VersionCompare")),
-            KeyBinding::new("shift-down", ExtendNext, Some("VersionCompare")),
-            KeyBinding::new("shift-up", ExtendPrevious, Some("VersionCompare")),
-        ]);
+        crate::keymap::init(cx);
         let swapped = plico::layout_preferences::load_comparison_swapped(&repo.path);
         let mut s = Self {
             repo,
@@ -587,7 +577,12 @@ impl CompareView {
                     .ghost()
                     .small()
                     .icon(icon("diff_dark.svg"))
-                    .tooltip(t("Show Diff"))
+                    .tooltip(crate::keymap::hint(
+                        t("Show Diff"),
+                        "VersionCompare",
+                        &ShowDiff,
+                        cx,
+                    ))
                     .disabled(disabled)
                     .on_click(cx.listener(|s, _, _, cx| s.show_diff(cx))),
             )

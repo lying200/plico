@@ -1,7 +1,7 @@
 //! Application window, shared state, construction and top-level composition.
 mod auto_refresh;
 mod binary_merge;
-mod branch_compare;
+pub(crate) mod branch_compare;
 mod branch_management;
 mod branch_merge;
 mod branch_rebase;
@@ -34,6 +34,7 @@ mod merge_result;
 mod operation;
 mod preview;
 mod project_colors;
+mod project_file;
 mod project_merge;
 mod project_navigation;
 pub(crate) mod project_roots;
@@ -63,7 +64,7 @@ mod worktree_search;
 mod worktree_sync;
 mod worktrees;
 #[cfg(windows)]
-mod zoom;
+pub(crate) mod zoom;
 
 use crate::diff_tab::DiffTab;
 use crate::{ui_actions::*, ui_graph::*, ui_style::*};
@@ -95,35 +96,7 @@ use std::{collections::HashSet, path::PathBuf, sync::Arc};
 pub fn init(cx: &mut App) {
     #[cfg(windows)]
     zoom::init(cx);
-    cx.bind_keys([
-        KeyBinding::new("f2", EditCommitMessage, Some("History")),
-        KeyBinding::new("f2", RenameBranch, Some("BranchPopup")),
-        KeyBinding::new("ctrl-o", Open, Some("Review")),
-        KeyBinding::new("ctrl-alt-s", OpenSettings, Some("Review")),
-        KeyBinding::new("ctrl-alt-n", CreateBranch, Some("Review")),
-        KeyBinding::new("ctrl-f5", Refresh, Some("Review")),
-        KeyBinding::new("down", Older, Some("History")),
-        KeyBinding::new("up", Newer, Some("History")),
-        KeyBinding::new("shift-down", ExtendOlder, Some("History")),
-        KeyBinding::new("shift-up", ExtendNewer, Some("History")),
-        KeyBinding::new("right", GoParent, Some("History")),
-        KeyBinding::new("left", GoChild, Some("History")),
-        KeyBinding::new("down", NextFile, Some("Files")),
-        KeyBinding::new("up", PreviousFile, Some("Files")),
-        KeyBinding::new("ctrl-d", Expand, Some("Review")),
-        KeyBinding::new("enter", Expand, Some("Files")),
-        KeyBinding::new("ctrl-alt-p", ToggleLogDirectory, Some("Files")),
-        KeyBinding::new("escape", Back, Some("Review")),
-        KeyBinding::new("ctrl-f4", CloseFile, Some("Review")),
-        KeyBinding::new("f4", JumpToSource, Some("Review")),
-        KeyBinding::new("ctrl-alt-left", ReviewBack, Some("Review")),
-        KeyBinding::new("ctrl-alt-right", ReviewForward, Some("Review")),
-        KeyBinding::new("f7", NextChange, Some("Review")),
-        KeyBinding::new("shift-f7", PreviousChange, Some("Review")),
-        KeyBinding::new("ctrl-shift-c", CopyHash, Some("Review")),
-        KeyBinding::new("ctrl-f", Find, Some("Review")),
-        KeyBinding::new("ctrl-shift-f", FindInFiles, Some("Review")),
-    ]);
+    crate::keymap::init(cx);
 }
 #[derive(Clone)]
 enum FileRow {
@@ -554,11 +527,7 @@ impl Review {
             cx.on_focus(handle, window, |_, _, cx| cx.notify()).detach();
             cx.on_blur(handle, window, |_, _, cx| cx.notify()).detach();
         }
-        cx.bind_keys([KeyBinding::new(
-            "ctrl-s",
-            crate::project_view::SaveFile,
-            Some("Review"),
-        )]);
+        crate::keymap::init(cx);
         this.observe_shift_interruptions(window, cx);
         cx.observe_window_activation(window, |s, window, cx| {
             s.shift_taps = Default::default();
@@ -794,7 +763,7 @@ impl Render for Review {
                 .child(TitleBar::new().bg(rgb(crate::ui_theme::palette(cx).panel)).border_color(rgb(crate::ui_theme::palette(cx).panel)).child(
                     h_flex().w_full().px_2().gap_2().items_center().child(gpui_kit::img("branding/plico.svg").size(px(20.))).child("Plico").child(div().flex_1())
                         .child(titlebar_button("welcome-settings").ghost().small().icon(jb_icon("settings_dark.svg").size(px(14.))).icon_size(px(14.))
-                            .tooltip(format!("{} (Ctrl+Alt+S)", t("Settings"))).accessibility_label(t("Settings"))
+                            .tooltip(crate::keymap::hint(t("Settings"), "Review", &OpenSettings, cx)).accessibility_label(t("Settings"))
                             .on_click(cx.listener(|s, _, w, cx| { s.open_settings(w, cx); })))))
                 .child(h_flex().flex_1().min_h_0().items_stretch()
                     .child(v_flex().w(px(220.)).h_full().p_4().gap_4().border_r_1().border_color(rgb(crate::ui_theme::palette(cx).border))
@@ -858,27 +827,25 @@ impl Render for Review {
                     }
                 }
             }))
-            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+            .capture_key_down(cx.listener(|s, _, _, cx| {
                 s.shift_taps = Default::default();
-                let mods = event.keystroke.modifiers;
-                let dismissed = s.dismiss_definition(cx);
-                if (dismissed && event.keystroke.key == "escape")
-                    || (event.keystroke.key == "b" && mods.control && !mods.alt && !mods.shift && s.go_to_definition(None,w,cx)) {
-                    w.prevent_default();
-                    cx.stop_propagation();
-                    return;
-                }
-                if event.keystroke.key == "escape" {
-                    if s.main_menu_expanded && s.main_menu_popup.is_none() {
-                        s.close_main_menu(cx);
-                        cx.stop_propagation();
-                    } else if s.cancel_tool_drag(w, cx) {
-                        cx.stop_propagation();
-                    }
-                }
+                s.dismiss_definition(cx);
             }))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.open(w, cx)))
             .on_action(cx.listener(|s, _: &OpenSettings, w, cx| s.open_settings(w, cx)))
+            .on_action(cx.listener(|s, _: &GoToDefinition, w, cx| {
+                s.dismiss_definition(cx);
+                s.go_to_definition(None, w, cx);
+            }))
+            .on_action(cx.listener(|s, _: &SearchEverywhere, w, cx| s.open_search(true, w, cx)))
+            .on_action(cx.listener(|s, _: &ShowProject, w, cx| s.toggle_project(w, cx)))
+            .on_action(cx.listener(|s, _: &ShowCommit, w, cx| s.open_local(w, cx)))
+            .on_action(cx.listener(|s, _: &ShowStashes, w, cx| s.open_stashes(w, cx)))
+            .on_action(cx.listener(|s, action: &crate::keymap::GitCommand, w, cx| {
+                let repo = (*action == crate::keymap::GitCommand::Unshallow)
+                    .then(|| s.unshallow_repository(w, cx)).flatten();
+                s.invoke_git_command(*action, repo, w, cx);
+            }))
             .on_action(cx.listener(|s, _: &CreateBranch, w, cx| s.new_branch_dialog("HEAD".into(),w,cx)))
             .on_action(cx.listener(|s, _: &JumpToSource, w, cx| s.jump_to_source(w, cx)))
             .on_action(cx.listener(|s, _: &ReviewBack, w, cx| s.review_navigate(false, w, cx)))
@@ -903,6 +870,9 @@ impl Render for Review {
                 else if let Some(index) = s.active_branch_compare_index() { let id = s.branch_compare_tabs[index].entity_id(); s.close_editor_ids(vec![id], Some(id), w, cx); }
             }))
             .on_action(cx.listener(|s, _: &Back, w, cx| {
+                if s.dismiss_definition(cx) || s.cancel_tool_drag(w, cx) {
+                    return;
+                }
                 if s.main_menu_expanded {
                     s.close_main_menu(cx);
                     return;

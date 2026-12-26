@@ -167,7 +167,12 @@ impl PlanTable {
                         div()
                             .px(px(8.))
                             .text_color(rgb(crate::ui_theme::palette(cx).muted))
-                            .child(t("Press Ctrl+Enter to apply changes")),
+                            .child(crate::keymap::local_hint(
+                                crate::keymap::text(("Apply changes", "应用更改")),
+                                "RebaseMessage",
+                                "Apply",
+                                cx,
+                            )),
                     )
                     .into_any_element()
             } else {
@@ -242,17 +247,12 @@ impl Render for PlanTable {
                         .child(error),
                 )
             })
-            .capture_action(
-                cx.listener(|s, event: &gpui_kit::component::input::Enter, w, cx| {
-                    if event.secondary && s.editing() {
-                        s.apply_message(w, cx);
-                        cx.stop_propagation();
-                    } else {
-                        cx.propagate();
-                    }
-                }),
-            )
-            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+            .key_context(if self.editing() {
+                "RebaseMessage"
+            } else {
+                "RebasePlan"
+            })
+            .on_action(cx.listener(|s, e: &crate::keymap::LocalKey, w, cx| {
                 let key = &e.keystroke.key;
                 let mods = e.keystroke.modifiers;
                 if key == "escape" && s.cancel_drag(w, cx) {
@@ -269,7 +269,10 @@ impl Render for PlanTable {
                     }
                     return;
                 }
-                if mods.control && key == "z" {
+                if key == "escape" {
+                    // With no drag or inline editor the surrounding dialog owns Escape.
+                    cx.propagate();
+                } else if mods.control && key == "z" {
                     if mods.shift {
                         s.reset_visible |= s.draft.redo();
                     } else {

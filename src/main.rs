@@ -26,6 +26,7 @@ mod history_view;
 mod hosting_panel;
 mod hosting_settings;
 mod identity_dialog;
+mod keymap;
 mod local_view;
 mod markdown_preview;
 mod path_chooser;
@@ -104,9 +105,6 @@ fn main() {
                 ])
                 .expect("Load bundled UI fonts");
             ui::init(cx);
-            push_dialog::init(cx);
-            stash_view::init(cx);
-            update_dialog::init(cx);
             let report = report_path
                 .map(|path| std::sync::Arc::new(startup_report::Probe::new(path, started)));
             open_project_window_with_report(path, limit, report, cx).expect("Open Plico window");

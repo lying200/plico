@@ -1,6 +1,7 @@
 //! Main-window settings coordination.
 //! Private implementation; shared lifecycle state remains owned by Review.
 use super::*;
+mod shortcuts;
 mod switching;
 
 struct FilePreview(bool);
@@ -15,9 +16,10 @@ enum Page {
     EditorFont = 5,
     GitHub = 6,
     GitLab = 7,
+    Keymap = 8,
 }
 
-const GROUPS: [(&str, &[(Page, &str)]); 3] = [
+const GROUPS: [(&str, &[(Page, &str)]); 4] = [
     (
         "Appearance & Behavior",
         &[
@@ -25,6 +27,7 @@ const GROUPS: [(&str, &[(Page, &str)]); 3] = [
             (Page::Language, "Language"),
         ],
     ),
+    ("Keymap", &[(Page::Keymap, "Keymap")]),
     (
         "Editor",
         &[
@@ -49,6 +52,7 @@ pub(super) struct SettingsDraft {
     pub(super) zoom_input: Entity<InputState>,
     fonts: crate::ui_font::Preferences,
     section: Page,
+    keymap: Option<Entity<shortcuts::Panel>>,
     language: Language,
     file_preview: bool,
     git: Option<Entity<crate::update_settings::Settings>>,
@@ -111,7 +115,11 @@ impl Review {
         {
             return true;
         }
-        draft.fonts != crate::ui_font::Preferences::current(cx)
+        draft
+            .keymap
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).modified(cx))
+            || draft.fonts != crate::ui_font::Preferences::current(cx)
             || draft.github.read(cx).modified(cx)
             || draft.gitlab.read(cx).modified(cx)
             || draft.language != i18n::preference()
@@ -174,6 +182,7 @@ impl Review {
         self.settings_draft = Some(SettingsDraft {
             fonts: crate::ui_font::Preferences::current(cx),
             section: Page::Appearance,
+            keymap: None,
             switching: false,
             collapsed: [false; GROUPS.len()],
             #[cfg(windows)]
@@ -327,6 +336,17 @@ impl Review {
             }
             fonts.apply(cx);
         }
+        if let Some(panel) = self.settings_draft.as_ref().and_then(|d| d.keymap.clone())
+            && panel.read(cx).modified(cx)
+            && let Err(error) = panel.update(cx, |panel, cx| panel.apply(cx))
+        {
+            if let Some(d) = &mut self.settings_draft {
+                d.section = Page::Keymap;
+                d.error = Some(format!("{} · {error}", t("Settings could not be saved")));
+            }
+            cx.notify();
+            return;
+        }
         if close {
             self.close_settings(cx);
         }
@@ -387,6 +407,11 @@ impl Review {
     fn select_settings_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = &mut self.settings_draft {
             draft.section = page;
+            if page == Page::Keymap && draft.keymap.is_none() {
+                let panel = cx.new(|cx| shortcuts::Panel::new(window, cx));
+                cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                draft.keymap = Some(panel);
+            }
             if page == Page::Git {
                 self.open_update_settings(window, cx);
             }
@@ -420,6 +445,36 @@ impl Review {
             .py_2();
         let mut title = String::new();
         for (index, (group, pages)) in GROUPS.into_iter().enumerate() {
+            if group == "Keymap" {
+                let selected = draft.section == Page::Keymap;
+                if selected {
+                    short_title = t(group);
+                    title = t(group).to_owned();
+                }
+                navigation = navigation.child(
+                    Button::new(("settings-section", Page::Keymap as usize))
+                        .ghost()
+                        .flex_shrink_0()
+                        .h(text_row_height(25., 6., cx))
+                        .rounded(px(0.))
+                        .px_1()
+                        .accessibility_label(t(group))
+                        .child(
+                            div()
+                                .w_full()
+                                .pl(px(24.))
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t(group)),
+                        )
+                        .selected(selected)
+                        .when(selected, |b| b.bg(rgb(palette.selection)))
+                        .on_click(
+                            cx.listener(|s, _, w, cx| s.select_settings_page(Page::Keymap, w, cx)),
+                        ),
+                );
+                continue;
+            }
             let closed = draft.collapsed[index];
             let arrow = if closed {
                 "chevronRight_dark.svg"
@@ -537,6 +592,7 @@ impl Review {
                 )
             });
         content = match draft.section {
+            Page::Keymap => content.h_full().min_h_0().gap_2().children(draft.keymap.clone()),
             Page::Appearance | Page::EditorFont => {
                 let editor = draft.section == Page::EditorFont;
                 let family = if editor {

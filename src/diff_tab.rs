@@ -39,6 +39,7 @@ pub struct DiffTab {
     retained_document: Option<Entity<crate::editing::Editing>>,
     pending_editable: Option<plico::working_copy::Contents>,
     pub source_callback: Option<SourceCallback>,
+    modal_shortcuts: Option<&'static str>,
     embedded: bool,
     file_navigation: bool,
     split_ratio: f32,
@@ -205,6 +206,7 @@ impl DiffTab {
             retained_document: None,
             pending_editable: None,
             source_callback: None,
+            modal_shortcuts: None,
             embedded: false,
             file_navigation: true,
             split_ratio: 0.5,
@@ -250,6 +252,11 @@ impl DiffTab {
         tab.file_navigation = false;
         tab
     }
+    pub(crate) fn with_modal_shortcuts(mut self, scope: &'static str) -> Self {
+        self.modal_shortcuts = Some(scope);
+        self
+    }
+
     pub fn with_file_navigation(mut self) -> Self {
         self.file_navigation = true;
         self
@@ -1139,11 +1146,18 @@ impl Render for DiffTab {
                 cx.listener(|s, _, _, cx| s.clear_navigation_hint(cx)),
             )
             .on_scroll_wheel(cx.listener(|s, _, _, cx| s.clear_navigation_hint(cx)))
-            .on_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key != "f7" {
-                    s.clear_navigation_hint(cx);
-                }
-            }))
+            .on_key_down(cx.listener(|s, _, _, cx| s.clear_navigation_hint(cx)))
+            .when_some(self.modal_shortcuts, |v, scope| {
+                v.key_context(scope)
+                    .on_action(cx.listener(|s, _: &crate::ui_actions::NextChange, w, cx| {
+                        s.navigate(true, w, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|s, _: &crate::ui_actions::PreviousChange, w, cx| {
+                            s.navigate(false, w, cx)
+                        }),
+                    )
+            })
             .on_action(
                 cx.listener(|s, _: &crate::ui_actions::JumpToSource, window, cx| {
                     cx.stop_propagation();
@@ -1174,7 +1188,12 @@ impl Render for DiffTab {
                             .ghost()
                             .small()
                             .icon(Icon::default().path("jb/up_dark.svg").size(px(16.)))
-                            .tooltip(t("Previous difference · Shift+F7"))
+                            .tooltip(crate::keymap::hint(
+                                t("Previous difference"),
+                                self.modal_shortcuts.unwrap_or("Review"),
+                                &crate::ui_actions::PreviousChange,
+                                cx,
+                            ))
                             .disabled(
                                 self.loading || self.error.is_some() || self.unavailable.is_some(),
                             )
@@ -1186,7 +1205,12 @@ impl Render for DiffTab {
                             .ghost()
                             .small()
                             .icon(Icon::default().path("jb/down_dark.svg").size(px(16.)))
-                            .tooltip(t("Next difference · F7"))
+                            .tooltip(crate::keymap::hint(
+                                t("Next difference"),
+                                self.modal_shortcuts.unwrap_or("Review"),
+                                &crate::ui_actions::NextChange,
+                                cx,
+                            ))
                             .disabled(
                                 self.loading || self.error.is_some() || self.unavailable.is_some(),
                             )
@@ -1198,7 +1222,12 @@ impl Render for DiffTab {
                             .ghost()
                             .small()
                             .icon(Icon::default().path("jb/edit_dark.svg"))
-                            .tooltip(t("Jump to Source · F4"))
+                            .tooltip(crate::keymap::hint(
+                                t("Jump to Source"),
+                                self.modal_shortcuts.unwrap_or("Review"),
+                                &crate::ui_actions::JumpToSource,
+                                cx,
+                            ))
                             .disabled(
                                 self.loading
                                     || self.error.is_some()

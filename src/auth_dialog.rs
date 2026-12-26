@@ -339,20 +339,22 @@ impl Render for Login {
         };
         v_flex()
             .id("http-auth-fields")
-            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+            .key_context("AuthFields")
+            .on_action(cx.listener(|s, event: &crate::keymap::LocalKey, w, cx| {
                 if event.keystroke.key == "tab" && s.needs_username && !s.use_helper {
                     let username = s.username.read(cx).focus_handle(cx);
                     let password = s.password.read(cx).focus_handle(cx);
                     if username.is_focused(w) && !event.keystroke.modifiers.shift {
                         password.focus(w, cx);
-                        cx.stop_propagation();
                         w.prevent_default();
+                        return;
                     } else if password.is_focused(w) && event.keystroke.modifiers.shift {
                         username.focus(w, cx);
-                        cx.stop_propagation();
                         w.prevent_default();
+                        return;
                     }
                 }
+                cx.propagate();
             }))
             .gap_3()
             .when(!self.helper_available, |v| {

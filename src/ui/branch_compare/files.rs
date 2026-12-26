@@ -193,7 +193,12 @@ impl Pane {
                     .ghost()
                     .small()
                     .icon(jb_icon("diff_dark.svg"))
-                    .tooltip(t("Show Diff"))
+                    .tooltip(crate::keymap::hint(
+                        t("Show Diff"),
+                        "BranchCompareFiles",
+                        &ShowSelectedDiff,
+                        cx,
+                    ))
                     .disabled(self.selected_file.is_none())
                     .on_click(cx.listener(|s, _, _, cx| {
                         if let Some(i) = s.selected_file {

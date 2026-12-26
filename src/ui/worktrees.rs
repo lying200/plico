@@ -94,7 +94,8 @@ impl Render for Browser {
         let removable = self.can_remove(cx);
         v_flex()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+            .key_context("Worktrees")
+            .on_action(cx.listener(|s, e: &crate::keymap::LocalKey, w, cx| {
                 if e.keystroke.modifiers.modified() {
                     return;
                 }

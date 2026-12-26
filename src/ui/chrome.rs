@@ -1,6 +1,7 @@
 //! Main-window chrome coordination.
 //! Private implementation; shared lifecycle state remains owned by Review.
 use super::*;
+use crate::keymap::GitCommand;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MainMenuSection {
@@ -9,6 +10,40 @@ pub(super) enum MainMenuSection {
 }
 
 impl Review {
+    // Keyboard commands and menu clicks share the same guarded entry points.
+    pub(super) fn invoke_git_command(
+        &mut self,
+        action: GitCommand,
+        unshallow: Option<Repository>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.welcome
+            || self.operation.busy()
+            || self.settings_open
+            || w.has_active_dialog(cx)
+            || w.has_active_sheet(cx)
+        {
+            return;
+        }
+        match action {
+            GitCommand::Push => self.open_push(w, cx),
+            GitCommand::Update => self.open_project_update(w, cx),
+            GitCommand::Pull => self.open_pull(w, cx),
+            GitCommand::Fetch => self.start_fetch(w, cx),
+            GitCommand::Remotes => self.open_remotes(w, cx),
+            GitCommand::Clone => self.open_clone(w, cx),
+            GitCommand::Reflog => self.open_reflog(w, cx),
+            GitCommand::Tag => self.open_tag(w, cx),
+            GitCommand::Init => self.open_init(w, cx),
+            GitCommand::Worktrees => self.open_worktrees(w, cx),
+            GitCommand::Unshallow => {
+                if let Some(repo) = unshallow {
+                    self.start_unshallow(repo, w, cx);
+                }
+            }
+        }
+    }
     pub(super) fn main_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         if !self.main_menu_expanded {
             return titlebar_button("main-menu")
@@ -85,7 +120,11 @@ impl Review {
                                     div()
                                         .text_size(px(13.))
                                         .text_color(cx.theme().muted_foreground)
-                                        .child("Shift Shift"),
+                                        .child(crate::keymap::shortcut(
+                                            "Review",
+                                            &SearchEverywhere,
+                                            cx,
+                                        )),
                                 )
                         })
                         .icon(jb_icon("search_dark.svg"))
@@ -123,51 +162,22 @@ impl Review {
                 let unshallow = owner
                     .upgrade()
                     .and_then(|owner| owner.read(cx).main_menu_unshallow.clone());
-                for (label, action) in [
-                    ("Push", 0),
-                    ("Update Project", 3),
-                    ("Pull", 1),
-                    ("Fetch", 2),
-                    ("Unshallow repository", 10),
-                    ("Git Remotes", 4),
-                    ("Reflog", 6),
-                    ("Worktrees", 9),
-                    ("New Tag…", 7),
-                    ("Clone Repository…", 5),
-                    ("Create Git Repository…", 8),
-                ] {
-                    if action == 10 && unshallow.is_none() {
+                for &action in GitCommand::ALL {
+                    if action == GitCommand::Unshallow && unshallow.is_none() {
                         continue;
                     }
                     let owner = owner.clone();
                     let unshallow = unshallow.clone();
-                    menu = menu.item(PopupMenuItem::new(t(label)).disabled(disabled).on_click(
-                        move |_, window, cx| {
-                            let _ = owner.update(cx, |s, cx| {
-                                // Recheck after menu creation: background state can change.
-                                if s.operation.busy() || s.settings_open {
-                                    return;
-                                }
-                                match action {
-                                    0 => s.open_push(window, cx),
-                                    1 => s.open_pull(window, cx),
-                                    3 => s.open_project_update(window, cx),
-                                    4 => s.open_remotes(window, cx),
-                                    5 => s.open_clone(window, cx),
-                                    6 => s.open_reflog(window, cx),
-                                    7 => s.open_tag(window, cx),
-                                    8 => s.open_init(window, cx),
-                                    9 => s.open_worktrees(window, cx),
-                                    10 => {
-                                        if let Some(repo) = unshallow.clone() {
-                                            s.start_unshallow(repo, window, cx);
-                                        }
-                                    }
-                                    _ => s.start_fetch(window, cx),
-                                }
-                            });
-                        },
-                    ));
+                    menu = menu.item(
+                        PopupMenuItem::new(t(action.label().0))
+                            .action(Box::new(action))
+                            .disabled(disabled)
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |s, cx| {
+                                    s.invoke_git_command(action, unshallow.clone(), window, cx)
+                                });
+                            }),
+                    );
                 }
                 menu
             })
@@ -406,7 +416,12 @@ impl Review {
                     .ghost()
                     .icon(jb_icon("update_dark.svg"))
                     .icon_size(px(20.))
-                    .tooltip(t("Update Project"))
+                    .tooltip(crate::keymap::hint(
+                        t("Update Project"),
+                        "Review",
+                        &GitCommand::Update,
+                        cx,
+                    ))
                     .accessibility_label(t("Update Project"))
                     .disabled(self.operation.busy() || self.settings_open)
                     .on_click(cx.listener(|s, _, w, cx| s.open_project_update(w, cx))),
@@ -416,7 +431,12 @@ impl Review {
                     .ghost()
                     .icon(jb_icon("push_dark.svg").size(px(16.)))
                     .icon_size(px(20.))
-                    .tooltip(t("Push"))
+                    .tooltip(crate::keymap::hint(
+                        t("Push"),
+                        "Review",
+                        &GitCommand::Push,
+                        cx,
+                    ))
                     .accessibility_label(t("Push"))
                     .disabled(self.operation.busy() || self.settings_open)
                     .on_click(cx.listener(|s, _, w, cx| s.open_push(w, cx))),
@@ -538,7 +558,12 @@ impl Review {
                     .ghost()
                     .icon(jb_icon("search_dark.svg"))
                     .icon_size(px(20.))
-                    .tooltip(format!("{} (Shift Shift)", t("Search Everywhere")))
+                    .tooltip(crate::keymap::hint(
+                        t("Search Everywhere"),
+                        "Review",
+                        &SearchEverywhere,
+                        cx,
+                    ))
                     .accessibility_label(t("Search Everywhere"))
                     .disabled(self.settings_open)
                     .on_click(cx.listener(|s, _, w, cx| s.open_search(true, w, cx))),
@@ -551,7 +576,12 @@ impl Review {
             .ghost()
             .icon(jb_icon("settings_dark.svg"))
             .icon_size(px(20.))
-            .tooltip(format!("{} (Ctrl+Alt+S)", t("Settings")))
+            .tooltip(crate::keymap::hint(
+                t("Settings"),
+                "Review",
+                &OpenSettings,
+                cx,
+            ))
             .accessibility_label(t("Settings"))
             .on_click(cx.listener(|s, _, w, cx| s.open_settings(w, cx)))
     }

@@ -42,6 +42,7 @@ pub struct PlanTable {
 }
 impl PlanTable {
     pub fn from_draft(draft: Draft<Item>, cx: &mut Context<Self>) -> Self {
+        crate::keymap::init(cx);
         let count = draft.model().rows().len();
         let selected: Vec<_> = draft
             .model()

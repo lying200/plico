@@ -443,7 +443,7 @@ impl Review {
         self.find_window.active().occurrence(next);
         self.activate_find_row(self.find_window.current().selected, true, w, cx);
     }
-    fn find_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+    fn find_key(&mut self, e: &crate::keymap::LocalKey, w: &mut Window, cx: &mut Context<Self>) {
         if !self.find_window.visible || e.keystroke.modifiers.modified() {
             return;
         }

@@ -21,18 +21,7 @@ use plico::{
     push_target::{Snapshot, Target},
 };
 
-actions!(
-    push_review,
-    [ShowFileDiff, NextDifference, PreviousDifference]
-);
-pub fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("enter", ShowFileDiff, Some("PushFiles")),
-        KeyBinding::new("ctrl-d", ShowFileDiff, Some("PushFiles")),
-        KeyBinding::new("f7", NextDifference, Some("PushDiff")),
-        KeyBinding::new("shift-f7", PreviousDifference, Some("PushDiff")),
-    ]);
-}
+actions!(push_review, [ShowFileDiff]);
 pub struct DefineRemote;
 impl EventEmitter<DefineRemote> for PushDialog {}
 
@@ -314,7 +303,8 @@ impl PushDialog {
                 }
             };
         let viewer = cx.new(|_| {
-            let mut tab = crate::diff_tab::DiffTab::new(target, chain);
+            let mut tab =
+                crate::diff_tab::DiffTab::new(target, chain).with_modal_shortcuts("PushDiff");
             tab.source_callback = self.source_callback.clone();
             tab
         });
@@ -322,8 +312,6 @@ impl PushDialog {
         // GPUI's dialog stack preserves the parent Push window and its selection.
         // The closure is the sole owner; closing releases the viewer and its job.
         window.open_dialog(cx, move |dialog, window, _| {
-            let next = viewer.clone();
-            let previous = viewer.clone();
             let height = (window.viewport_size().height - px(170.))
                 .max(px(240.))
                 .min(px(700.));
@@ -331,18 +319,7 @@ impl PushDialog {
                 .title(t("Diff"))
                 .w(px(1200.))
                 .overlay_closable(false)
-                .child(
-                    div()
-                        .key_context("PushDiff")
-                        .h(height)
-                        .child(viewer.clone())
-                        .on_action(move |_: &NextDifference, w, cx| {
-                            next.update(cx, |s, cx| s.navigate(true, w, cx))
-                        })
-                        .on_action(move |_: &PreviousDifference, w, cx| {
-                            previous.update(cx, |s, cx| s.navigate(false, w, cx))
-                        }),
-                )
+                .child(div().h(height).child(viewer.clone()))
         });
         activate.update(cx, |s, cx| s.activate(window, cx));
     }
@@ -664,7 +641,12 @@ impl Render for PushDialog {
                                         .path("jb/diff_dark.svg")
                                         .size(px(16.)),
                                 )
-                                .tooltip(t("Show Diff"))
+                                .tooltip(crate::keymap::hint(
+                                    t("Show Diff"),
+                                    "PushFiles",
+                                    &ShowFileDiff,
+                                    cx,
+                                ))
                                 .disabled(self.files.is_empty())
                                 .on_click(cx.listener(|s, _, w, cx| s.show_file_diff(w, cx))),
                         )
@@ -677,7 +659,7 @@ impl Render for PushDialog {
                                         .path("jb/edit_dark.svg")
                                         .size(px(16.)),
                                 )
-                                .tooltip(t("Jump to Source · F4"))
+                                .tooltip(t("Jump to Source"))
                                 .disabled(self.files.is_empty() || self.source_callback.is_none())
                                 .on_click(cx.listener(|s, _, w, cx| s.jump_to_source(w, cx))),
                         )

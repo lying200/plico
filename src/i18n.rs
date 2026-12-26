@@ -851,7 +851,11 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Invalid three-way revisions" => "三方比较的版本无效",
         "Project repository information is not ready" => "项目仓库信息尚未就绪",
         "Could not refresh User filter" => "无法刷新用户筛选",
-        "Jump to Source · F4" => "跳转到源码 · F4",
+        "Jump to Source" => "跳转到源码",
+        "Previous difference" => "上一处差异",
+        "Next difference" => "下一处差异",
+        "Zoom In" => "放大",
+        "Zoom Out" => "缩小",
         "Jump to Commit" => "跳转到提交",
         "Commit is outside the loaded history window" => "提交不在已加载的历史窗口中",
         "History belongs to another repository; reopen its file" => {
@@ -1180,6 +1184,42 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Untracked" => "未跟踪",
         "Select a file to view its diff" => "选择文件以查看差异",
         "Copy Path" => "复制路径",
+        "New" => "新建",
+        "New File" => "新建文件",
+        "New Directory" => "新建目录",
+        "New name:" => "新名称：",
+        "To directory:" => "目标目录：",
+        "Move" => "移动",
+        "Choose a directory" => "选择目录",
+        "Delete file \"{}\"?" => "删除文件“{}”吗？",
+        "Delete directory \"{}\" and its contents?" => "删除目录“{}”及其内容吗？",
+        "Rename file '{}' to:" => "将文件“{}”重命名为：",
+        "Rename directory '{}' to:" => "将目录“{}”重命名为：",
+        "Copy file {}" => "复制文件 {}",
+        "Copy directory {}" => "复制目录 {}",
+        "Move file {}" => "移动文件 {}",
+        "Move directory {}" => "移动目录 {}",
+        "Updating project files…" => "正在更新项目文件…",
+        "File operation failed" => "文件操作失败",
+        "Some items have already been deleted." => "部分项目已被删除。",
+        "WSL file operation failed (requires Python 3 in the distribution)." => {
+            "WSL 文件操作失败，请确认该发行版已安装 Python 3。"
+        }
+        "The clipboard changed. Copy or cut the item again." => {
+            "剪贴板内容已更改，请重新复制或剪切。"
+        }
+        "Invalid file or directory name" => "文件名或目录名无效",
+        "Choose a location in the project without links or Git metadata." => {
+            "请选择项目内不经过链接或 Git 管理目录的位置。"
+        }
+        "The selected item changed. Review it and try again." => "所选项已更改，请检查后再试。",
+        "The project root cannot be modified." => "无法修改项目根目录。",
+        "A directory cannot be copied or moved into itself." => {
+            "无法将目录复制或移动到自身或子目录。"
+        }
+        "A file or directory already exists at" => "此位置已有同名文件或目录",
+        "Cannot modify a folder containing Git metadata." => "无法操作包含 Git 管理文件的目录。",
+        "Could not move the item to the Recycle Bin." => "无法将所选项移入回收站。",
         "Absolute Path" => "绝对路径",
         "Path From Project Root" => "项目相对路径",
         "File Name" => "文件名",
@@ -1360,6 +1400,7 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Characters" => "字符",
         "Appearance" => "外观",
         "Appearance & Behavior" => "外观与行为",
+        "Keymap" => "快捷键",
         "Editor" => "编辑器",
         "Accessibility" => "辅助功能",
         "Zoom:" => "缩放：",

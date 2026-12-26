@@ -60,7 +60,8 @@ impl LocalView {
                 let ignored_owner = owner.clone();
                 menu.label(t("Group By"))
                     .item(
-                        PopupMenuItem::new(t("Directory · Ctrl+Alt+P"))
+                        PopupMenuItem::new(t("Directory"))
+                            .action(Box::new(ToggleDirectory))
                             .checked(grouped)
                             .on_click(move |_, _, cx| {
                                 let _ = directory.update(cx, |s, cx| s.toggle_directory(cx));

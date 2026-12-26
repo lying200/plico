@@ -201,7 +201,7 @@ impl Review {
                     .when(self.history_toolbar_width >= px(300.), |bar| bar.child(
                         log_toolbar_button("refresh-log","refresh_dark.svg")
                             .disabled(self.log_query.busy() || self.log_query.history_loading())
-                            .tooltip(t("Refresh"))
+                            .tooltip(crate::keymap::hint(t("Refresh"), "Review", &Refresh, cx))
                             .accessibility_label(t("Refresh"))
                             .on_click(cx.listener(|s,_,w,cx| s.refresh_current(w,cx)))))
                     .child(self.log_view_options(cx)),
@@ -388,7 +388,7 @@ impl Review {
                                             let squash_enabled = checkout_owner.upgrade().is_some_and(|entity| {
                                                 let s = entity.read(cx); !s.operation.busy() && s.squash_selection_is_single_root()
                                             });
-                                            menu.item(PopupMenuItem::new(t("Copy Revision Number")).disabled(hashes.is_empty()).on_click(move |_, _, cx| {
+                                            menu.item(PopupMenuItem::new(t("Copy Revision Number")).action(Box::new(CopyHash)).disabled(hashes.is_empty()).on_click(move |_, _, cx| {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(hashes.clone()));
                                             })).item(PopupMenuItem::new(t("Cherry-Pick")).icon(Icon::default().path("jb/cherryPick_dark.svg")).disabled(!revert_enabled).on_click(move |_, w, cx| {
                                                 let _ = cherry_owner.update(cx, |s, cx| if s.repo.path == cherry_path {

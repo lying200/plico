@@ -1,7 +1,8 @@
-//! Bounded, on-demand working-tree reads for the read-only Project tool window.
+//! Bounded, on-demand working-tree reads for the Project tool window.
 //! Unlike the path filter chooser, untracked files are included without consulting Git.
 use crate::git::Cancel;
 mod expansion;
+pub mod operations;
 use std::{
     collections::BTreeMap,
     fs,
@@ -14,6 +15,17 @@ pub const DIRECTORY_LIMIT: usize = 4096;
 pub const PAGE_LIMIT: usize = 256;
 pub const DISPLAY_NODE_LIMIT: usize = 16384;
 const NAME_BYTES_LIMIT: usize = 512 * 1024;
+
+/// User-facing spelling for menus, prompts and operation diagnostics. Keep
+/// the original path for filesystem access, including Windows verbatim paths.
+pub fn project_path_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", unc)
+    } else {
+        text.trim_start_matches(r"\\?\").to_owned()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -50,7 +62,7 @@ pub struct RefreshedTree {
     pub limited: bool,
     pub paused: bool,
 }
-fn compare_entries(a: &Entry, b: &Entry) -> std::cmp::Ordering {
+pub fn compare_entries(a: &Entry, b: &Entry) -> std::cmp::Ordering {
     (a.kind != Kind::Directory)
         .cmp(&(b.kind != Kind::Directory))
         .then_with(|| {

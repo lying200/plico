@@ -59,6 +59,10 @@ impl Review {
             }
         })
         .detach();
+        cx.observe_global_in::<crate::keymap::Active>(window, |s, _, _| {
+            s.shift_taps = Default::default();
+        })
+        .detach();
         cx.on_focus_out(&self.focus, window, |s, _, _, _| {
             s.shift_taps = Default::default()
         })
@@ -72,7 +76,8 @@ impl Review {
         cx: &mut Context<Self>,
     ) {
         let focused = w.focused(cx);
-        if focused.is_none()
+        if !crate::keymap::double_shift_enabled(cx)
+            || focused.is_none()
             || self.welcome
             || self.settings_open
             || self.branch_popup.open

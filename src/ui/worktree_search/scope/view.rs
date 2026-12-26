@@ -9,7 +9,7 @@ fn outline(cx: &App) -> Rgba {
 }
 
 impl Editor {
-    fn list_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+    fn list_key(&mut self, e: &crate::keymap::LocalKey, w: &mut Window, cx: &mut Context<Self>) {
         let mods = e.keystroke.modifiers;
         match e.keystroke.key.as_str() {
             "insert" => self.new_scope(w, cx),
@@ -43,7 +43,8 @@ impl Editor {
             .border_r_1()
             .border_color(rgb(p.border))
             .track_focus(&self.list_focus)
-            .on_key_down(cx.listener(Self::list_key))
+            .key_context("ScopeList")
+            .on_action(cx.listener(Self::list_key))
             .child(
                 h_flex()
                     .h(px(26.))

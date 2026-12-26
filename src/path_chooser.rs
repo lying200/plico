@@ -44,14 +44,7 @@ impl PathChooser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.bind_keys([
-            KeyBinding::new("up", PreviousPath, Some("PathChooser")),
-            KeyBinding::new("down", NextPath, Some("PathChooser")),
-            KeyBinding::new("space", TogglePath, Some("PathChooser")),
-            KeyBinding::new("right", ExpandPath, Some("PathChooser")),
-            KeyBinding::new("enter", ToggleExpandedPath, Some("PathChooser")),
-            KeyBinding::new("left", CollapsePath, Some("PathChooser")),
-        ]);
+        crate::keymap::init(cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let rows = repos

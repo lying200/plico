@@ -2,9 +2,7 @@ use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{
-        Enter, Escape, IndentInline, MoveDown, MoveUp, ShowCompletions, Textarea, TextareaState,
-    },
+    input::{Enter, IndentInline, MoveDown, MoveUp, ShowCompletions, Textarea, TextareaState},
     popover::Popover,
     v_flex,
 };
@@ -59,11 +57,7 @@ impl UserMenu {
         self.open
     }
     pub fn new(repo: Repository, cx: &mut Context<Self>) -> Self {
-        cx.bind_keys([
-            KeyBinding::new("up", PreviousUserItem, Some("UserFilterMenu")),
-            KeyBinding::new("down", NextUserItem, Some("UserFilterMenu")),
-            KeyBinding::new("enter", ChooseUserItem, Some("UserFilterMenu")),
-        ]);
+        crate::keymap::init(cx);
         Self {
             repo,
             selection: Selection::default(),
@@ -380,9 +374,32 @@ impl UserMenu {
             .text_size(rems(1.))
             .text_color(rgb(crate::ui_theme::color(cx, 0xd1d3d9, 0x000000)));
         if let Some(editor) = &self.editor {
-            body = body.w(px(430.)).child(div().bg(rgb(crate::ui_theme::color(cx, 0x191a1c, 0xffffff))).p(px(2.)).child(Textarea::new(editor).h(px(52.)).appearance(false)))
-                .child(div().border_t_1().border_color(rgb(crate::ui_theme::color(cx, 0x393b40, 0xdddfe4))).px_2().py_2().text_size(px(11.)).text_color(rgb(crate::ui_theme::color(cx, 0x9fa2a8, 0x5f6269)))
-                    .child(t("Select one or more values separated with | or new lines, use Ctrl+Enter to finish")));
+            body = body
+                .w(px(430.))
+                .child(
+                    div()
+                        .bg(rgb(crate::ui_theme::color(cx, 0x191a1c, 0xffffff)))
+                        .p(px(2.))
+                        .child(Textarea::new(editor).h(px(52.)).appearance(false)),
+                )
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(rgb(crate::ui_theme::color(cx, 0x393b40, 0xdddfe4)))
+                        .px_2()
+                        .py_2()
+                        .text_size(px(11.))
+                        .text_color(rgb(crate::ui_theme::color(cx, 0x9fa2a8, 0x5f6269)))
+                        .child(crate::keymap::local_hint(
+                            crate::keymap::text((
+                                "Separate values with | or new lines",
+                                "用 | 或换行分隔多个值",
+                            )),
+                            "UserFilterEditor",
+                            "Confirm",
+                            cx,
+                        )),
+                );
             if !self.matches.is_empty() {
                 let list = uniform_list(
                     "user-completions",
@@ -551,6 +568,9 @@ impl UserMenu {
             );
         }
         body.id("user-filter-body")
+            .when(self.editor.is_some(), |body| {
+                body.key_context("UserFilterEditor")
+            })
             .on_mouse_down_out(cx.listener(|s, event: &MouseDownEvent, _, cx| {
                 if !s.matches.is_empty()
                     && !s
@@ -575,20 +595,13 @@ impl UserMenu {
                 }
             }))
             .capture_action(cx.listener(|s, action: &Enter, w, cx| {
-                if action.secondary {
-                    s.confirm(cx);
-                    cx.stop_propagation();
-                } else if s.accept_completion(w, cx) {
+                if !action.secondary && s.accept_completion(w, cx) {
                     cx.stop_propagation();
                 } else {
                     cx.propagate();
                 }
             }))
-            .capture_action(cx.listener(|s, _: &Escape, _, cx| {
-                s.escape(cx);
-                cx.stop_propagation();
-            }))
-            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
+            .on_action(cx.listener(|s, event: &crate::keymap::LocalKey, _, cx| {
                 if event.keystroke.key == "enter" && event.keystroke.modifiers.control {
                     s.confirm(cx);
                     cx.stop_propagation();

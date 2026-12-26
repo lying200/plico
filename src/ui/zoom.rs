@@ -48,24 +48,6 @@ fn step(current: u16, increase: bool) -> u16 {
 }
 
 pub(super) fn init(cx: &mut App) {
-    // Win32 turns Shift+= into '+' and clears Shift before GPUI dispatch.
-    // Resolve bindings through the same layout mapper as native key events.
-    let binding = |key, action| {
-        KeyBinding::load(
-            key,
-            action,
-            None,
-            false,
-            None,
-            cx.keyboard_mapper().as_ref(),
-        )
-        .expect("valid zoom shortcut")
-    };
-    cx.bind_keys([
-        binding("alt-shift-=", Box::new(ZoomIn)),
-        binding("alt-shift--", Box::new(ZoomOut)),
-        binding("alt-shift-0", Box::new(ResetZoom)),
-    ]);
     cx.on_action(|_: &ZoomIn, cx| change(step(percent(cx), true), cx));
     cx.on_action(|_: &ZoomOut, cx| change(step(percent(cx), false), cx));
     cx.on_action(|_: &ResetZoom, cx| change(100, cx));
@@ -209,9 +191,19 @@ impl Review {
                             div()
                                 .text_color(rgb(palette.muted))
                                 .text_size(px(12.))
-                                .child(t(
-                                    "Alt+Shift+= / Alt+Shift+− to zoom, Alt+Shift+0 to reset.",
-                                )),
+                                .child(
+                                    [
+                                        crate::keymap::hint(t("Zoom In"), "", &ZoomIn, cx),
+                                        crate::keymap::hint(t("Zoom Out"), "", &ZoomOut, cx),
+                                        crate::keymap::hint(
+                                            t("Reset to default"),
+                                            "",
+                                            &ResetZoom,
+                                            cx,
+                                        ),
+                                    ]
+                                    .join("   "),
+                                ),
                         )
                     })
                     .when(current != 100 || requested != Some(100), |row| {

@@ -19,27 +19,19 @@ impl Files {
         ) else {
             return;
         };
-        let viewer = cx.new(|_| crate::diff_tab::DiffTab::new(target, chain));
+        let viewer = cx
+            .new(|_| crate::diff_tab::DiffTab::new(target, chain).with_modal_shortcuts("PushDiff"));
         let activate = viewer.clone();
         w.open_dialog(cx, move |d, w, _| {
-            let next = viewer.clone();
-            let previous = viewer.clone();
             d.title(t("Diff"))
                 .w(px(1200.))
                 .overlay_closable(false)
                 .child(
                     div()
-                        .key_context("PushDiff")
                         .h((w.viewport_size().height - px(170.))
                             .max(px(240.))
                             .min(px(700.)))
-                        .child(viewer.clone())
-                        .on_action(move |_: &crate::push_dialog::NextDifference, w, cx| {
-                            next.update(cx, |s, cx| s.navigate(true, w, cx))
-                        })
-                        .on_action(move |_: &crate::push_dialog::PreviousDifference, w, cx| {
-                            previous.update(cx, |s, cx| s.navigate(false, w, cx))
-                        }),
+                        .child(viewer.clone()),
                 )
         });
         activate.update(cx, |s, cx| s.activate(w, cx));
@@ -66,7 +58,12 @@ impl Render for Files {
                         Button::new("tag-details-diff")
                             .ghost()
                             .icon(jb_icon("diff_dark.svg"))
-                            .tooltip(t("Show Diff"))
+                            .tooltip(crate::keymap::hint(
+                                t("Show Diff"),
+                                "PushFiles",
+                                &crate::push_dialog::ShowFileDiff,
+                                cx,
+                            ))
                             .disabled(self.preview.files.is_empty())
                             .on_click(cx.listener(|s, _, w, cx| s.diff(w, cx))),
                     )

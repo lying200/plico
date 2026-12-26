@@ -17,14 +17,6 @@ use plico::{
 };
 
 actions!(stash_review, [ShowDiff, NextFile, PreviousFile]);
-pub fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("enter", ShowDiff, Some("StashFiles")),
-        KeyBinding::new("ctrl-d", ShowDiff, Some("StashFiles")),
-        KeyBinding::new("down", NextFile, Some("StashFiles")),
-        KeyBinding::new("up", PreviousFile, Some("StashFiles")),
-    ]);
-}
 pub struct OpenDiff(pub Target, pub Chain, pub crate::diff_tab::StashOrigin);
 pub struct Restore(pub SavedEntry, pub plico::stash_operation::Action);
 pub struct Acknowledge(pub Repository, pub plico::rebase_saved::Pending);

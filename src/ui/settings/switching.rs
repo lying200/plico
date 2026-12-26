@@ -29,7 +29,11 @@ impl Review {
             let path = self.repo.path.clone();
             let switch = current.window.update(cx, |_, w, cx| {
                 previous.update(cx, |old, cx| {
-                    let pending = old.settings_draft.as_ref().is_some_and(|d| d.switching);
+                    // An unfinished capture belongs to the original window. Do
+                    // not pop just the recorder and strand its settings below.
+                    let pending = old.settings_draft.as_ref().is_some_and(|d| {
+                        d.switching || d.keymap.as_ref().is_some_and(|p| p.read(cx).recording())
+                    });
                     if pending || old.repo.path == path {
                         w.activate_window();
                         return false;

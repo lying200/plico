@@ -36,14 +36,7 @@ pub(crate) fn island_corners(top: bool, cx: &App) -> Vec<AnyElement> {
     })
     .collect()
 }
-pub(crate) fn project_path_text(path: &std::path::Path) -> String {
-    let text = path.to_string_lossy();
-    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{}", unc)
-    } else {
-        text.trim_start_matches(r"\\?\").to_owned()
-    }
-}
+pub(crate) use plico::project_files::project_path_text;
 pub(crate) fn project_identity(path: &std::path::Path) -> String {
     plico::recent_projects::identity(path)
 }

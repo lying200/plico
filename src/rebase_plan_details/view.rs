@@ -298,24 +298,27 @@ impl Render for Details {
                                         .min_h_0()
                                         .track_focus(&self.files_focus)
                                         .track_scroll(&self.scroll)
-                                        .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
-                                            let modifiers = e.keystroke.modifiers;
-                                            let handled = if modifiers == Modifiers::default() {
-                                                s.navigate(&e.keystroke.key)
-                                            } else if modifiers.shift
-                                                && !modifiers.control
-                                                && !modifiers.platform
-                                                && !modifiers.alt
-                                            {
-                                                s.extend_selection(&e.keystroke.key)
-                                            } else {
-                                                false
-                                            };
-                                            if handled {
-                                                cx.stop_propagation();
-                                                cx.notify();
-                                            }
-                                        }))
+                                        .key_context("RebaseFiles")
+                                        .on_action(cx.listener(
+                                            |s, e: &crate::keymap::LocalKey, _, cx| {
+                                                let modifiers = e.keystroke.modifiers;
+                                                let handled = if modifiers == Modifiers::default() {
+                                                    s.navigate(&e.keystroke.key)
+                                                } else if modifiers.shift
+                                                    && !modifiers.control
+                                                    && !modifiers.platform
+                                                    && !modifiers.alt
+                                                {
+                                                    s.extend_selection(&e.keystroke.key)
+                                                } else {
+                                                    false
+                                                };
+                                                if handled {
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
                                         .on_action(cx.listener(
                                             |s, _: &gpui_kit::component::dialog::Confirm, w, cx| {
                                                 s.confirm_selection(w, cx);

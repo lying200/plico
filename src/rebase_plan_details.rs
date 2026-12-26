@@ -44,6 +44,7 @@ pub struct Details {
 }
 impl Details {
     pub fn new(repo: Repository, project: PathBuf, cx: &mut Context<Self>) -> Self {
+        crate::keymap::init(cx);
         let grouped = plico::layout_preferences::load_rebase_grouping(&project);
         Self {
             repo,
@@ -221,11 +222,11 @@ impl Details {
                     return;
                 }
             };
-        let viewer = cx.new(|_| crate::diff_tab::DiffTab::new(target, chain));
+        let viewer = cx.new(|_| {
+            crate::diff_tab::DiffTab::new(target, chain).with_modal_shortcuts("RebaseDiff")
+        });
         let activate = viewer.clone();
         w.open_dialog(cx, move |dialog, w, _| {
-            let next = viewer.clone();
-            let previous = viewer.clone();
             dialog
                 .title(t("Diff"))
                 .w(px(1200.))
@@ -233,17 +234,7 @@ impl Details {
                 .child(
                     div()
                         .h((w.viewport_size().height - px(170.)).clamp(px(240.), px(700.)))
-                        .child(viewer.clone())
-                        .capture_key_down(move |e: &KeyDownEvent, w, cx| {
-                            if e.keystroke.key == "f7" {
-                                if e.keystroke.modifiers.shift {
-                                    previous.update(cx, |s, cx| s.navigate(false, w, cx));
-                                } else {
-                                    next.update(cx, |s, cx| s.navigate(true, w, cx));
-                                }
-                                cx.stop_propagation();
-                            }
-                        }),
+                        .child(viewer.clone()),
                 )
         });
         activate.update(cx, |s, cx| s.activate(w, cx));

@@ -290,7 +290,8 @@ impl Review {
             .text_color(rgb(p.foreground))
             .text_size(px(12.))
             .track_focus(self.find_window.focus.as_ref().unwrap())
-            .on_key_down(cx.listener(Self::find_key))
+            .key_context("FindResults")
+            .on_action(cx.listener(Self::find_key))
             .on_action(cx.listener(|s, _: &CloseFile, w, cx| {
                 cx.stop_propagation();
                 s.close_find_tab(s.find_window.selected, w, cx);

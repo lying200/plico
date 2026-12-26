@@ -19,6 +19,7 @@ pub enum Kind {
     Worktree,
     Merge,
     Restore,
+    ProjectFile,
     Recovery,
     ConfigureRemote,
     Tag,

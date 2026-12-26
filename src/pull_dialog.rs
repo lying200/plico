@@ -264,17 +264,20 @@ impl Render for PullDialog {
                                 .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                                     click_focus.focus(w, cx)
                                 })
-                                .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
-                                    if matches!(
-                                        event.keystroke.key.as_str(),
-                                        "backspace" | "delete"
-                                    ) {
-                                        s.flags.retain(|value| *value != flag);
-                                        s.focus(w, cx);
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }
-                                }))
+                                .key_context("PullOption")
+                                .on_action(cx.listener(
+                                    move |s, event: &crate::keymap::LocalKey, w, cx| {
+                                        if matches!(
+                                            event.keystroke.key.as_str(),
+                                            "backspace" | "delete"
+                                        ) {
+                                            s.flags.retain(|value| *value != flag);
+                                            s.focus(w, cx);
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
                                 .child(flag.argument())
                                 .child(
                                     Button::new(("remove-pull-option", flag as usize))

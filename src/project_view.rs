@@ -1,5 +1,6 @@
 mod line_history;
 mod navigation;
+mod operations;
 mod tree;
 use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
@@ -11,6 +12,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 pub use line_history::{ShowLineCommit, ShowLineDiff};
+use operations::Command;
+pub(crate) use operations::Request as FileRequest;
+use plico::project_files::operations::Action as FileAction;
 use plico::{
     git::Cancel,
     i18n::t,
@@ -32,6 +36,14 @@ actions!(
         OpenFile,
         Expand,
         Collapse,
+        NewProjectItem,
+        CutProjectItems,
+        CopyProjectItems,
+        PasteProjectItems,
+        CopyProjectItemTo,
+        MoveProjectItemTo,
+        RenameProjectItem,
+        DeleteProjectItems,
         ShowFileHistory,
         ToggleLineHistory,
         ShowSelectionHistory,
@@ -50,6 +62,8 @@ pub struct OpenRepository(pub PathBuf);
 pub struct HideProject;
 pub struct ProjectView {
     root: PathBuf,
+    clipboard: Option<operations::Clipboard>,
+    new_menu: Option<(Entity<gpui_kit::component::menu::PopupMenu>, Subscription)>,
     current_source: Option<PathBuf>,
     revealing: bool,
     auto_follow: bool,
@@ -89,17 +103,11 @@ impl ProjectView {
         // CLI repositories may be relative. Resolve lexically without scanning
         // the filesystem or dereferencing a network/symlink path on the UI thread.
         let root = std::path::absolute(&root).unwrap_or(root);
-        cx.bind_keys([
-            KeyBinding::new("up", Up, Some("ProjectBrowser")),
-            KeyBinding::new("down", Down, Some("ProjectBrowser")),
-            KeyBinding::new("home", First, Some("ProjectBrowser")),
-            KeyBinding::new("end", Last, Some("ProjectBrowser")),
-            KeyBinding::new("enter", OpenFile, Some("ProjectBrowser")),
-            KeyBinding::new("right", Expand, Some("ProjectBrowser")),
-            KeyBinding::new("left", Collapse, Some("ProjectBrowser")),
-        ]);
+        crate::keymap::init(cx);
         let mut s = Self {
             root,
+            clipboard: None,
+            new_menu: None,
             current_source: None,
             revealing: false,
             auto_follow: plico::layout_preferences::load_project_auto_follow(),
@@ -514,6 +522,43 @@ impl Render for ProjectView {
             .on_action(cx.listener(|s, _: &OpenFile, _, cx| s.open(cx)))
             .on_action(cx.listener(|s, _: &Expand, w, cx| s.horizontal(true, w, cx)))
             .on_action(cx.listener(|s, _: &Collapse, w, cx| s.horizontal(false, w, cx)))
+            .on_action(cx.listener(|s, _: &NewProjectItem, w, cx| s.new_popup(w, cx)))
+            .on_action(cx.listener(|s, _: &CutProjectItems, _, cx| s.keyboard(Command::Cut, cx)))
+            .on_action(cx.listener(|s, _: &CopyProjectItems, _, cx| s.keyboard(Command::Copy, cx)))
+            .on_action(
+                cx.listener(|s, _: &PasteProjectItems, _, cx| s.keyboard(Command::Paste, cx)),
+            )
+            .on_action(cx.listener(|s, _: &CopyProjectItemTo, _, cx| {
+                s.keyboard(Command::Edit(FileAction::Copy), cx)
+            }))
+            .on_action(cx.listener(|s, _: &MoveProjectItemTo, _, cx| {
+                s.keyboard(Command::Edit(FileAction::Move), cx)
+            }))
+            .on_action(cx.listener(|s, _: &RenameProjectItem, _, cx| {
+                s.keyboard(Command::Edit(FileAction::Rename), cx)
+            }))
+            .on_action(cx.listener(|s, _: &DeleteProjectItems, _, cx| {
+                s.keyboard(Command::Edit(FileAction::Delete), cx)
+            }))
+            .when_some(self.new_menu.as_ref(), |v, (menu, _)| {
+                let scroll = self.scroll.0.borrow();
+                let bounds = scroll.base_handle.bounds();
+                let anchor = point(
+                    bounds.origin.x + px(24.),
+                    bounds.origin.y
+                        + scroll.base_handle.offset().y
+                        + row_height * (self.active + 1) as f32,
+                );
+                v.child(
+                    deferred(
+                        anchored()
+                            .position(anchor)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(menu.clone()),
+                    )
+                    .with_priority(100),
+                )
+            })
             .child(
                 uniform_list(
                     "project-tree",
@@ -528,6 +573,8 @@ impl Render for ProjectView {
                                 let toggle_path = entry.path.clone();
                                 let repository_path = entry.path.clone();
                                 let repository_owner = cx.entity().downgrade();
+                                let menu_focus = s.focus.clone();
+                                let faded = s.is_cut(&entry);
                                 let directory = entry.kind == Kind::Directory;
                                 let path = s.root.join(&entry.path);
                                 let copy_path = crate::ui_style::project_path_text(&path);
@@ -644,6 +691,7 @@ impl Render for ProjectView {
                                     .child(
                                         div()
                                             .truncate()
+                                            .when(faded, |d| d.opacity(0.55))
                                             .when(root_row, |d| {
                                                 d.font_weight(FontWeight::SEMIBOLD).flex_shrink_0()
                                             })
@@ -682,7 +730,14 @@ impl Render for ProjectView {
                                             let path = path.clone();
                                             let relative_path = relative_path.clone();
                                             let file_name = file_name.clone();
-                                            menu.submenu(
+                                            let menu = operations::before_paths(
+                                                menu.action_context(menu_focus.clone()),
+                                                &repository_owner,
+                                                &entry,
+                                                window,
+                                                cx,
+                                            );
+                                            let menu = menu.submenu(
                                                 t("Copy Path"),
                                                 window,
                                                 cx,
@@ -726,6 +781,12 @@ impl Render for ProjectView {
                                                             }),
                                                     )
                                                 },
+                                            );
+                                            operations::after_paths(
+                                                menu,
+                                                &repository_owner,
+                                                &entry,
+                                                cx,
                                             )
                                             .item(
                                                 PopupMenuItem::new(t("Show in File Manager"))
@@ -852,6 +913,24 @@ impl Drop for FileTab {
     }
 }
 impl FileTab {
+    pub(crate) fn relocate(&mut self, path: PathBuf, active: bool, cx: &mut Context<Self>) {
+        self.deactivate(cx);
+        if file_language(&path) == file_language(&self.path) {
+            self.documents
+                .relocate_saved(&self.root, &self.path, &path, cx);
+        } else {
+            // The editor's parser belongs to the old language. Reopen the
+            // saved bytes at the preserved reading position.
+            self.editing_subscriptions.clear();
+            self.editing = None;
+            self.viewer = None;
+        }
+        self.path = path;
+        if active {
+            self.activate_with_focus(false, cx);
+        }
+        cx.notify();
+    }
     pub(crate) fn definition_editor(&self) -> Option<Entity<EditorState>> {
         if self.history
             || (crate::markdown_preview::supported(&self.path)
@@ -1931,11 +2010,8 @@ mod context_menu_tests {
             });
             w.draw(cx).clear(cx);
         });
-        let item = point(press.x + px(30.), press.y + px(17.));
-        cx.simulate_mouse_move(item, None, Default::default());
-        cx.simulate_click(item, Default::default());
-        cx.run_until_parked();
-        cx.simulate_keystrokes("right enter");
+        // New, Cut, Copy, Copy Path → Absolute Path.
+        cx.simulate_keystrokes("down down down down right enter");
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert_eq!(

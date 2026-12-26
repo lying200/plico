@@ -365,7 +365,7 @@ impl Review {
             .gap(px(2.))
             .child(
                 log_toolbar_button("files-show-diff", "diff_dark.svg")
-                    .tooltip(t("Show Diff · Ctrl+D"))
+                    .tooltip(crate::keymap::hint(t("Show Diff"), "Review", &Expand, cx))
                     .disabled(!can_diff)
                     .on_click(cx.listener(|s, _, w, cx| s.open_diff_tab(w, cx))),
             )

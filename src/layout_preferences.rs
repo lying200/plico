@@ -183,6 +183,11 @@ pub fn save_branch_preview(root: &Path, bottom: bool, shown: bool) -> std::io::R
     save_project_boolean(&path, &key, shown)
 }
 
+/// Application key bindings use the same per-user directory as the UI preferences.
+pub fn keymap_path() -> Option<PathBuf> {
+    settings_path().map(|path| path.with_file_name("keymap.json"))
+}
+
 pub(crate) fn settings_path() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);

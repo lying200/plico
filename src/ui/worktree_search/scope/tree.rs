@@ -310,7 +310,12 @@ impl Editor {
         cx.notify();
     }
 
-    fn tree_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn tree_key(
+        &mut self,
+        event: &crate::keymap::LocalKey,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let tree = &mut self.tree;
         if tree.visible.is_empty() {
             return;
@@ -362,7 +367,8 @@ impl Editor {
             .border_color(rgb(p.border))
             .p(px(3.))
             .track_focus(&self.tree.focus)
-            .on_key_down(cx.listener(Self::tree_key))
+            .key_context("ScopeTree")
+            .on_action(cx.listener(Self::tree_key))
             .child(
                 uniform_list(
                     "scope-tree",

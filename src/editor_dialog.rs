@@ -7,6 +7,8 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use plico::{editor::Document, i18n::t};
 
+actions!(commit_editor, [ConfirmEdit]);
+
 pub struct Editor {
     document: Option<Document>,
     input: Entity<TextareaState>,
@@ -81,13 +83,12 @@ impl Render for Editor {
                         )),
                 )
             })
-            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && event.keystroke.modifiers.control {
-                    if s.confirm(cx) {
-                        window.close_dialog(cx);
-                    }
-                    cx.stop_propagation();
+            .key_context("CommitEditor")
+            .on_action(cx.listener(|s, _: &ConfirmEdit, window, cx| {
+                if s.confirm(cx) {
+                    window.close_dialog(cx);
                 }
+                cx.stop_propagation();
             }))
     }
 }

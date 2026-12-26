@@ -191,6 +191,8 @@ impl ProjectView {
 
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.entity().downgrade();
+        let create_owner = owner.clone();
+        let selected = self.entry();
         let follow = self.auto_follow;
         let single = self.single_click;
         let action = |id: &'static str, icon: &'static str, label: &'static str| {
@@ -216,6 +218,23 @@ impl ProjectView {
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t("Project")),
+            )
+            .child(
+                action("project-new", "jb/add_dark.svg", "New")
+                    .tooltip(crate::keymap::hint(
+                        t("New"),
+                        "ProjectBrowser",
+                        &NewProjectItem,
+                        cx,
+                    ))
+                    .disabled(selected.is_none())
+                    .dropdown_menu(move |menu, _, _| {
+                        if let Some(entry) = &selected {
+                            operations::new_items(menu, &create_owner, entry)
+                        } else {
+                            menu
+                        }
+                    }),
             )
             .child(
                 action("project-refresh", "jb/refresh_dark.svg", "Refresh")

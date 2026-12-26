@@ -310,7 +310,8 @@ impl Render for ContainingBranches {
                                     MouseButton::Left,
                                     cx.listener(|s, _, w, cx| s.link_focus.focus(w, cx)),
                                 )
-                                .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
+                                .key_context("ContainingBranches")
+                                .on_action(cx.listener(|s, e: &crate::keymap::LocalKey, _, cx| {
                                     if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                                         s.expanded = !s.expanded;
                                         cx.stop_propagation();

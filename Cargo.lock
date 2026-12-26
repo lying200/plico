@@ -4852,12 +4852,14 @@ dependencies = [
  "notify",
  "regex",
  "regex-syntax",
+ "rustix",
  "serde_json",
  "sha2 0.10.9",
  "similar",
  "tree-sitter",
  "ureq",
  "url",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
 

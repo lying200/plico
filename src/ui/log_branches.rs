@@ -801,7 +801,7 @@ impl Review {
     }
     pub(super) fn tree_key(
         &mut self,
-        event: &KeyDownEvent,
+        event: &crate::keymap::LocalKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -949,7 +949,8 @@ impl Review {
         v_flex()
             .id("branches-tree")
             .track_focus(&self.tree_focus)
-            .on_key_down(cx.listener(Self::tree_key))
+            .key_context("BranchTree")
+            .on_action(cx.listener(Self::tree_key))
             .size_full()
             .bg(rgb(crate::ui_theme::palette(cx).panel))
             .child(

@@ -344,7 +344,8 @@ impl Render for MergeEditor {
         }
         let has_selected = self.model.borrow().changes.get(self.selected).is_some();
         v_flex()
-            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
+            .key_context("MergeEditor")
+            .on_action(cx.listener(|s, event: &crate::keymap::LocalKey, _, cx| {
                 if event.keystroke.key == "f7" {
                     if !s.applying {
                         s.navigate(!event.keystroke.modifiers.shift, cx);
@@ -372,7 +373,12 @@ impl Render for MergeEditor {
                                     .path("jb/up_dark.svg")
                                     .size(px(16.)),
                             )
-                            .tooltip(t("Previous difference · Shift+F7"))
+                            .tooltip(crate::keymap::local_hint(
+                                t("Previous difference"),
+                                "MergeEditor",
+                                "Previous",
+                                cx,
+                            ))
                             .disabled(self.applying || self.selected == 0)
                             .on_click(cx.listener(|s, _, _, cx| s.navigate(false, cx))),
                     )
@@ -385,7 +391,12 @@ impl Render for MergeEditor {
                                     .path("jb/down_dark.svg")
                                     .size(px(16.)),
                             )
-                            .tooltip(t("Next difference · F7"))
+                            .tooltip(crate::keymap::local_hint(
+                                t("Next difference"),
+                                "MergeEditor",
+                                "Next",
+                                cx,
+                            ))
                             .disabled(
                                 self.applying
                                     || self.selected + 1 >= self.model.borrow().changes.len(),

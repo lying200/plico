@@ -16655,3 +16655,162 @@ Esc 后点第 9 行，`unreadable.png` 提示读取失败；释放独占后重�
 `recovered.png` 打开 hidden.rs 第 2 行。历史快照、草稿、局部遮蔽、
 不同语言的具名导入和超限文件另用测试覆盖。未在 WSL 实测独占锁。
 语法识别不解析多级再导出、动态导入或项目专用模块映射。
+
+### 应用快捷键方案
+
+Windows Rebased 1.1.20，150% DPI，独立配置和桌面，JumpEdges 365675e，
+main 干净。以下截图均在 `artifacts/jump-edges/ref/`。Ctrl+Alt+S 打开设置，
+在左侧选择 Keymap，`keymapTree-1.png` 显示顶层入口、Windows 方案和齿轮、
+按名称过滤、按键反查与分类动作树。Tab 切入树，展开 Editor Actions，选中
+Backspace 按菜单键。`kmMenu-2.png` 展示添加键盘、鼠标、缩写以及逐键移除。
+首项打开 `kmRecord-2.png`，录入框聚焦、第二击可选，Ctrl+O 下方列出已有
+操作与分类（`kmConflict-2.png`），换成 Ctrl+Alt+Shift+F9 后冲突消失
+（`kmFree-2.png`）。本次未验证鼠标绑定、缩写和多键序列的执行。
+
+参考 Rebased ce76b45 的 platform/platform-impl/src/com/intellij/openapi/keymap/impl
+下 ui/KeymapPanel.java、KeymapSchemeManager.java、KeymapScheme.java、
+KeyboardShortcutPanel.java 和 KeymapImpl.kt、IdeKeyEventDispatcher.kt。
+默认方案修改时派生副本，重置删除覆盖；冲突可以移除、保留或取消；
+分派先查焦点组件，按模态及可用性过滤。与 IntelliJ ac1f001 的相同实现核对。
+Plico 由 src/ui/settings 和应用键表管理设置草稿、绑定及全窗口发布，保留每条
+绑定自己的焦点条件。按生效范围处理重复键，避免误伤互斥的 F2 场景。首期
+限 Plico 键盘操作和双 Shift，不实现鼠标快捷键、缩写或第三方方案市场。
+
+补验仍使用上述独立配置。Rebased 的 `filterKey-1.png` 展示按名称过滤，
+`e4key-2.png` 和 `e4key-1.png` 展示 F2 反查与不同分组的结果。
+`newKM-2.png` 录入后，冲突确认 `kmagain-2.png` 有移除、保留和取消，
+`kmCancel2-1.png` 取消不写入。首次修改后自动生成 Windows copy
+（`kmCustom-1.png`），右键菜单和重置见 `kmChanged-2.png`、
+`kmReset-1.png`。为 Backspace 添加 Ctrl+Alt+Shift+F9 并应用后
+（`kmApply-1.png`），隔离配置中保存了自定义方案。
+
+Plico 对照在 `artifacts/jump-edges/keyfileA/`，同仓库、150% DPI，使用
+临时配置。打开设置，选 Keymap，按名称查找 Project 下的 Copy To
+（`keySearch.png`）。双击录入 F6，输入框下显示已有的 Move To
+（`conflictF6.png`），改用 Ctrl+Shift+F9 后冲突消失（`freeKey.png`）。
+添加后派生 Windows copy，应用，右键可逐键编辑（`keyCustom.png`、
+`keyMenu.png`）。关闭设置，在文件树用新键打开复制弹窗（`customCopy.png`）。
+重新进入设置，按键反查定位到同一动作（`reverseKey.png`、`reverseResult.png`），
+单项重置并确认后反查为空，新键不再打开弹窗（`resetKey.png`、
+`customRemoved.png`）。最终分类排序见同级 `wslFilesA/latestKey.png`。
+与 Rebased 的差异是冲突选择放在录入框内，同一作用域不允许保留两个完全
+相同的绑定，恢复最后一项后回到默认方案。跨窗口同步与配置故障由 GPUI 测试覆盖。
+
+### Project 树文件操作
+
+Windows 原生 Rebased 1.1.20，150% DPI，独立桌面安全模式，JumpEdges 365675e
+（main，干净，另有空目录 src 和一次性未跟踪样本，本地 bare remote）。
+截图在 `artifacts/jump-edges/ref/`。选中条目后用菜单键打开上下文菜单。
+
+- `projectFile-1.png`、`directoryMenu-1.png` 按新建、剪切、复制、复制路径、
+  粘贴、重命名、删除分组，根目录 `rootMenu-1.png` 不提供删除。
+  `newOptions-2.png` 含 File 和 Directory，另有草稿、HTML 专用选项。
+- 文件上 Shift+F6，在未信任项目先询问有些引用无法改名（`renameTree-1.png`），
+  确认继续后 `renaming-1.png` 的名称框只预选主干，扩展名保留。
+  F5 的 `copyTree-1.png` 允许改名、选目录、默认在编辑器打开，F6 的
+  `moveTree-1.png` 只选目录，默认不打开。Esc 取消保留原路径。
+- Delete 选中 58 字节临时文件 a-delete-probe.txt，`delDialog-1.png` 一次确认，
+  Safe delete 指搜索引用，默认未选。确定后 `delDone-0.png` 树中条目消失，
+  按原路径和文件大小核实 Windows 回收站内有匹配项。树中 Ctrl+Z 后原路径
+  未恢复。未验证不可回收文件、跨磁盘或语言级改名。
+
+已读 Rebased 2450423 中的 LangActions.xml（ProjectViewPopupMenu）、
+ProjectViewImpl.java、CopyPasteDelegator.java、CopyFilesOrDirectoriesHandler.java、
+MoveFilesOrDirectoriesUtil.java、RenameDialog.java、DeleteHandler.java。
+剪切标记在粘贴执行，目标为目录或文件的父目录，拒绝目录自嵌套；复制、移动
+按独立对话框处理。删除确认与系统回收条件独立。Plico 对应 src/project_view.rs、
+项目文件模块及共享文档保存协调，限定在工作树中，不模拟语言重构、引用检查
+或 Local History。剪贴板互通、异常状态及目录批量行为单独验收。
+
+Plico 同条件实测见 `artifacts/jump-edges/keyfileA/`。Project 中右键目录，
+New → File 后打开新标签（`folderMenu.png`、`newMenu.png`、`newFile.png`、
+`newFileDone.png`）。F5 默认选中文件名主干，保留后缀，复制后两个标签共存
+（`copyTo.png`、`copyResult.png`）。文件菜单点 Rename，重名时报错，原件与
+副本均保留，重新输入有效名称后标签跟随；F6 仅预选末级目录，移到项目根目录
+（`fileMenu.png`、`rename.png`、`renameExists.png`、`renameResult.png`、
+`moveTo.png`、`moved.png`）。Delete 后 Esc 保留，确认一次则关闭该标签并
+从树中移除（`cancelDelete.png`、`keepFile.png`、`deleteCheck.png`、`deleted.png`），
+按原路径和文件名在系统回收站核实零字节的 renamed-demo.txt。早期冲突提示的
+原始路径前缀已在后续构建修正。新建入口目前只列文件与目录，删除不提供
+未经实现的引用分析。剪切与粘贴限同一项目树，不提供跨进程文件传输。
+
+#### Windows 打开 WSL 工作树
+
+同一台 Windows 的 Rebased 1.1.20，独立桌面，legion-wsl 临时仓库
+`/tmp/plico-ref-files.1HN0gJ/JetTree`，main 分支，初始只有 src/take.txt，
+origin 是本地 bare remote。截图仍在 `artifacts/jump-edges/ref/`。
+`wslInit-0.png` 中通过 wsl.localhost 打开，左侧 Project 展开至 src/take.txt，
+Log 为空，右下提示网络盘可能收不到文件事件，另有 IDE 错误提示，原因未核实。
+`wslRight-1.png` 中文件的快捷菜单仍提供新建、剪切、复制、复制路径、粘贴、
+重命名及删除。`wslDeleteAsk-1.png` 中的删除确认仍有默认未选的引用检查，
+对原文件取消。`wslAdd-1.png`、`wslNewName-1.png`、`wslNewDone-0.png`
+依次显示新建菜单、文件名和结果。选中这次新建的 example-for-delete.txt
+按 Delete 并确认一次，`wslDeleteFixture-1.png`、`wslDeleteResult-0.png`
+中可见文件消失。Windows 回收站和该发行版的 XDG Trash 均未查到匹配项，
+尚无依据判断上游可否恢复。
+`wslCopy-1.png` 中按 F5，名称只选中主干，目标目录带完整 UNC 路径，
+默认勾选在编辑器中打开。输入 copied 后确认，`wslCopyDone-0.png` 中原文件
+和副本并存，编辑器打开 copied.txt。Shift+F6 的 `wslRename-1.png` 仍只选中
+主干。此处未验证上游对 WSL 权限位、同名冲突或跨发行版移动的处理。
+
+核对 Rebased `245042348669114adb8e24e5b0fc0ce73763f3c4` 的
+`platform/platform-impl/src/com/intellij/openapi/vfs/impl/local/LocalFileSystemBase.java`，
+新建文件复核目录大小写策略，renameFile 按大小写及目标存在性判断，moveFile
+优先原子移动，copyFile 验证目录和同名冲突，deleteFile 按 MOVE_TO_TRASH 分派。
+`platform/util/src/com/intellij/openapi/util/io/NioFiles.java` 中 readAttributes
+识别 WSL 异常链接，copyRecursively 使用 NOFOLLOW_LINKS 与 COPY_ATTRIBUTES。
+源码快照和安装包分别记录。
+
+独立 Linux 临时仓库 `/tmp/plico-project-operations-sz9wu_ma/Tree 测试`，HEAD
+ccb83c9，本地 bare remote。宿主 Git 隔离配置下，两种 UNC 写法均触发所有权
+拒绝。Windows 可识别 Linux 链接的 ReparsePoint，但普通文件复制会将原本
+0750 和 0600 的文件均变成 0644。Plico 在 `src/project_files/operations`
+沿用只读 Git 连接确定共用目录和写入队列，保留发行版内路径大小写，复制时
+在 WSL 内保留普通读写执行位，拒绝链接、越界和同名覆盖。会话不开放 Git 写命令。
+文件操作由单次专用进程处理。WSL 删除沿用同一确认，确认后在发行版内按所选
+目录描述符和文件名直接删除，不进入任何回收站。删除计划与本地 Windows 回收
+分开，Windows 回收失败不会调用 WSL。复制和删除均需要发行版可用的 Python 3。
+
+Windows Rust 1.99.0 在 legion-wsl 的上述临时仓库执行
+`core --lib --run-ignored only -E 'test(wsl_project_operations)'`，结果
+`artifacts/test-runs/8c44-18f4bb756a81538c-0`。环境变量
+`PLICO_PROJECT_WSL_FIXTURE` 设为 wsl.localhost 下该独立测试仓库的 UNC 路径。
+样本需含 Case、case 两个同名不同大小写的文件（内容各为自己的名称），
+0750 的 run.sh、0600 的 private、0555 的 unwritable 目录，outside 及 src/link
+指向工作树外的测试目录。用 wsl.localhost 和 wsl$ 交替访问，验证新建目录和文件、
+同名拒绝、保留权限、大小写改名、移动、复制目录、拒绝链接和越界，以及删除本次
+新建的单个副本和测试目录，Git index 字节未变。首次跨平台比对暴露 FILETIME
+取整及 WSL 目录创建时间变化，已改用 Windows 句柄文件 ID 和 100ns 时间单位，
+Linux 子进程在执行前另外复核 inode、模式、长度与原始纳秒时间。未验证 ACL、
+扩展属性、WSL1 或挂载卷上的行为，未将此专项当作全量或原生界面验收。
+
+在上述 JetTree 工作树中补验 Rebased。F6 默认选中目标的末级目录，
+移到根目录后用 Shift+F6 将 copied.txt 改成 shifted.txt。标签跟随路径
+（`ref/wslMove-1.png`、`ref/wslMoved-0.png`、`ref/wslRenameName-1.png`、
+`ref/wslRenamed-0.png`）。未在发行版默认用户的 XDG 废纸篓发现此前删除的样本。
+
+Plico Windows 原生程序，150% DPI，隔离桌面，同一 JetTree，保留 Rebased
+创建的 shifted.txt 作为同名目标。以下截图位于 `artifacts/jump-edges/wslFilesA/`。
+
+- 展开 src，右键 take.txt（`rootWsl.png`、`rightWsl.png`）。F5 更名为 copied，
+  在原目录创建副本并打开，F6 去掉末级 src 后移至根目录，标签仍可读
+  （`copyWsl.png`、`copiedWsl.png`、`moveWsl.png`、`movedWsl.png`）。
+- Shift+F6 改为 shifted 时提示同名且未覆盖，改为 Copied 后树与标签同步更新
+  （`wslRename.png`、`wslConflict.png`、`renamedWsl.png`）。取消删除保留
+  副本，重新 Delete 并确认后仅副本消失（`cancelWsl.png`、`keptWsl.png`、
+  `deleteWsl.png`、`deletedWsl.png`）。
+- 右键 src 新建 example-for-delete.txt，自动打开，按 Delete 确认一次，
+  文件和标签均消失（`newMenuWsl.png`、`newNameWsl.png`、`addedWsl.png`、
+  `deleteNewWsl.png`、`removedNewWsl.png`）。Linux Git 核实暂存区没有改动，
+  原 take.txt 和上游创建的 shifted.txt 均保留。WSL 删除在该发行版内直接执行，
+  不走回收站。两端确认次数和文件名相同，Plico 没有 Rebased 的引用检查选项。
+
+共享目录权限专项使用另一个独立测试目录，不能指向日常工作树。
+`PLICO_PROJECT_WSL_STICKY_FIXTURE` 指向发行版中形如
+`/tmp/plico-project-operations-sticky.XXXXXXXX` 的 UNC 路径。由另一个用户
+创建模式为 1777 的 shared 和 0777 的 shared/protected。普通测试用户只在
+protected 中写入一个 after.txt，内容为 marker 加 LF。单独运行
+`core --lib --run-ignored only -E 'test(wsl_project_operations_reject_sticky_parent)'`。
+仅检查父目录可写会先删除子文件，再因 sticky 位无法移除目录。现在预检和
+执行时均核对目录与条目的所有者，拒绝时文件内容仍完整。执行期间的外部
+变化仍可能导致部分失败，已移除条目后再报错会明确标注部分删除。

@@ -221,22 +221,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.bind_keys([
-            KeyBinding::new("down", CommitNext, Some("BranchCompareCommits")),
-            KeyBinding::new("up", CommitPrevious, Some("BranchCompareCommits")),
-            KeyBinding::new("shift-down", CommitExtendNext, Some("BranchCompareCommits")),
-            KeyBinding::new(
-                "shift-up",
-                CommitExtendPrevious,
-                Some("BranchCompareCommits"),
-            ),
-            KeyBinding::new("enter", ShowSelectedDiff, Some("BranchCompareFiles")),
-            KeyBinding::new("ctrl-d", ShowSelectedDiff, Some("BranchCompareFiles")),
-            KeyBinding::new("down", FileNext, Some("BranchCompareFiles")),
-            KeyBinding::new("up", FilePrevious, Some("BranchCompareFiles")),
-            KeyBinding::new("left", FileLeft, Some("BranchCompareFiles")),
-            KeyBinding::new("right", FileRight, Some("BranchCompareFiles")),
-        ]);
+        crate::keymap::init(cx);
         let show_preview =
             layout_preferences::load_branch_preview(&repo.path, side == Side::Second);
         let mut pane = Self {

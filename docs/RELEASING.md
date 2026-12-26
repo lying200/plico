@@ -4,7 +4,9 @@ main提交和PR自动执行核心测试及Windows release构建，产物保留14
 发布时更新Cargo.toml、Cargo.lock中plico版本和Windows产品版本，添加
 `docs/releases/v<版本>.md`，提交并等待构建通过，再推送同名v标签。
 标签、Cargo 包版本及 Windows 的 FileVersion 和 ProductVersion 必须一致。推送标签前先用
-Python 3.11 或更高版本运行 `python scripts/package-windows.py dist/Plico-<版本>-windows-x64.zip`。
+Python 3.11 或更高版本运行 `python scripts/package-windows.py --release dist/Plico-<版本>-windows-x64.zip`。
+本地发布验收使用 `--release` 检查对应版本的发布说明。普通开发包可省略该参数和发布说明，
+仍需核对主程序的版本。打包时使用新路径，已有 ZIP 或同名校验文件都会阻止打包。
 ZIP 内的版本目录、README 和 manifest.json 都取自包版本。核对程序与两个辅助程序的哈希、
 依赖许可及对应的发布说明，完整解压到空目录后再测试。
 

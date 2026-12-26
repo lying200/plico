@@ -108,20 +108,7 @@ impl ProjectView {
         }
     }
     pub(super) fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        self.cancel_reveal();
-        self.cancel_preview();
-        self.token.cancel();
-        self.generation += 1;
-        self.task = Task::ready(());
-        self.loading = None;
-        self.refresh_restore = None;
-        self.restore_selection = None;
-        self.error = None;
-        // Keep the project root open, retaining its paging continuation.
-        self.directories
-            .retain(|path, _| path.as_os_str().is_empty());
-        self.cursors.retain(|path, _| path.as_os_str().is_empty());
-        self.rebuild();
+        self.collapse(Path::new(""), cx);
         self.scroll.scroll_to_item(self.active, ScrollStrategy::Top);
         cx.notify();
     }
@@ -293,6 +280,75 @@ mod tests {
         });
     }
     #[gpui::test]
+    fn arrows_follow_visible_levels_and_recursive_expansion_stays_in_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui::component::init);
+        let root = std::env::temp_dir().join(format!("tree-navigation-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        for path in [
+            "alpha/beta/gamma",
+            "alpha/beta/gamma/a",
+            "alpha/beta/gamma/b",
+            "other/sub",
+        ] {
+            std::fs::create_dir_all(root.join(path)).unwrap();
+        }
+        std::fs::write(root.join("alpha/beta/gamma/a/file.rs"), b"").unwrap();
+        let view = cx.new(|cx| ProjectView::new(root.clone(), cx));
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+        cx.run_until_parked();
+        let arrow = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            point(
+                px(39.),
+                px(44.) + crate::ui_style::tree_row_height(cx) * 1.5,
+            )
+        });
+        cx.simulate_click(arrow, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |s, cx| {
+                assert_eq!(s.active, 0);
+                assert_eq!(s.directories.len(), 4);
+                s.collapse(Path::new("alpha"), cx);
+                s.focus.focus(window, cx);
+                s.select(1);
+                s.horizontal(true, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |s, cx| {
+                assert_eq!(s.directories.len(), 4);
+                assert_eq!(s.rows[s.active].0.path, Path::new("alpha"));
+                s.horizontal(true, window, cx);
+                assert_eq!(s.rows[s.active].0.path, Path::new("alpha/beta"));
+                s.horizontal(false, window, cx);
+                assert_eq!(s.directories.len(), 2);
+                s.horizontal(false, window, cx);
+                assert_eq!(s.rows[s.active].0.path, Path::new("alpha"));
+                s.load_directory("alpha".into(), DirectoryLoad::Recursive, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                assert!(
+                    s.rows
+                        .iter()
+                        .any(|(e, _, _)| e.path == Path::new("alpha/beta/gamma/a/file.rs"))
+                );
+                assert!(!s.directories.contains_key(Path::new("other")));
+                assert!(s.empty(Path::new("alpha/beta/gamma/b")));
+                s.collapse_all(cx);
+                assert_eq!(s.rows.len(), 1);
+            })
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[gpui::test]
     fn collapse_and_manual_selection_cancel_pending_reveal(cx: &mut gpui::TestAppContext) {
         cx.update(gpui::component::init);
         let mut view = None;
@@ -328,8 +384,8 @@ mod tests {
                 s.collapse_all(cx);
                 assert!(old.cancelled());
                 assert!(!s.revealing);
-                assert_eq!(s.directories.len(), 1);
-                assert_eq!(s.rows[s.active].0.path, Path::new("src"));
+                assert!(s.directories.is_empty());
+                assert_eq!(s.rows[s.active].0.path, Path::new(""));
                 s.reveal_current(window, cx);
                 let generation = s.generation;
                 s.select(0);

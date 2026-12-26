@@ -352,6 +352,16 @@ impl Review {
             cx.subscribe_in(
                 &view,
                 window,
+                |s, source, _: &crate::project_view::HideProject, window, cx| {
+                    if s.project_visible && s.project_view.as_ref() == Some(&source) {
+                        s.toggle_project(window, cx);
+                    }
+                },
+            )
+            .detach();
+            cx.subscribe_in(
+                &view,
+                window,
                 |s, source, event: &crate::project_view::OpenRepository, w, cx| {
                     if s.project_visible
                         && s.project_view

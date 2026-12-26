@@ -33,6 +33,82 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn expand_only_unambiguous_visible_directory_chains() {
+    let f = Fixture::new();
+    for path in [
+        "包/空 格/leaf",
+        "two/a",
+        "two/b",
+        "mix/a",
+        "dot/.hidden/sub",
+        "empty/.git",
+    ] {
+        fs::create_dir_all(f.0.join(path)).unwrap();
+    }
+    f.write("包/.DS_Store", b"");
+    f.write("包/空 格/leaf/file.rs", b"");
+    f.write("mix/file", b"");
+    let project = f.project();
+    let token = Cancel::default();
+    let expand = |path: &str| {
+        project
+            .expand_folders(vec![path.into()], false, 32, &token)
+            .unwrap()
+    };
+    let tree = expand("包");
+    assert_eq!(tree.directories.len(), 3);
+    assert_eq!(
+        tree.directories[Path::new("包/空 格/leaf")][0].kind,
+        Kind::File
+    );
+    for path in ["two", "mix", "dot", "empty"] {
+        assert_eq!(expand(path).directories.len(), 1);
+    }
+    assert!(
+        project
+            .is_empty_directory(Path::new("empty"), &token)
+            .unwrap()
+    );
+    assert!(
+        !project
+            .is_empty_directory(Path::new("dot"), &token)
+            .unwrap()
+    );
+    assert!(
+        project
+            .is_empty_directory(Path::new("missing"), &token)
+            .is_err()
+    );
+}
+
+#[test]
+fn recursive_expand_respects_scope_budget_paging_and_cancellation() {
+    let f = Fixture::new();
+    for path in ["a/b", "a/.hidden/c", "another/b", "page"] {
+        fs::create_dir_all(f.0.join(path)).unwrap();
+    }
+    let project = f.project();
+    let cancel = Cancel::default();
+    let expand =
+        |path: &str, budget| project.expand_folders(vec![path.into()], true, budget, &cancel);
+    let tree = expand("a", 20).unwrap();
+    assert_eq!(tree.directories.len(), 4);
+    assert!(tree.directories.contains_key(Path::new("a/.hidden/c")));
+    assert!(!tree.directories.contains_key(Path::new("another")));
+    let limited = expand("a", 1).unwrap();
+    assert!(limited.limited && limited.directories.is_empty());
+    for n in 0..=plico::project_files::PAGE_LIMIT {
+        fs::create_dir(f.0.join(format!("page/{n}"))).unwrap();
+    }
+    let tree = expand("page", 500).unwrap();
+    assert!(tree.cursors.contains_key(Path::new("page")));
+    assert!(tree.paused);
+    assert_eq!(tree.directories.len(), 256);
+    cancel.cancel();
+    assert!(matches!(expand("a", 90), Err(Error::Cancelled)));
+}
+
+#[test]
 fn lazy_tree_includes_untracked_files_and_hides_git_administration() {
     let f = Fixture::new();
     fs::create_dir(f.0.join("src")).unwrap();

@@ -1,6 +1,7 @@
 //! Bounded, on-demand working-tree reads for the read-only Project tool window.
 //! Unlike the path filter chooser, untracked files are included without consulting Git.
 use crate::git::Cancel;
+mod expansion;
 use std::{
     collections::BTreeMap,
     fs,
@@ -47,6 +48,7 @@ pub struct RefreshedTree {
     pub cursors: BTreeMap<PathBuf, Cursor>,
     pub error: Option<Error>,
     pub limited: bool,
+    pub paused: bool,
 }
 fn compare_entries(a: &Entry, b: &Entry) -> std::cmp::Ordering {
     (a.kind != Kind::Directory)

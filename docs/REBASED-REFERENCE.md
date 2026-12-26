@@ -1,5 +1,42 @@
 # Rebased 源码对照入口
 
+## Project 目录连续展开与工具栏
+
+Windows Rebased 1.1.20（262.10968.SNAPSHOT），150% 独立桌面，临时 TreeReview
+（main，6a71c99，本地 bare，首轮干净，Islands 对照另加未跟踪的 zed/.hidden/inner/ok.txt）。
+`artifacts/project-tree-chain/ref/` 为 Swing 实机操作图，以下省略 .png。
+
+- Islands（islands-0-0）标题加粗，右侧定位、递归展开、全部折叠、更多、隐藏。根名粗体，路径灰字，
+  24 高、19 缩进，选中色块从左内边距开始。真正空的 empty 有文件夹图标，无箭头。
+  点 alpha 文字只选择（name2-0-0），点击箭头展开至 beta、gamma、file.rs，每层独立；
+  点 zed 的箭头不移动根选择，其唯一的 .hidden 保持关闭（dot2-0-0、chain2-0-0）；
+  `DefaultTreeUI` 的鼠标事件转换也将箭头热区排除在行点击外。右方向键选 beta，左方向键收起 beta
+  （ka2-0-0、ka4-0-0），全部折叠后只剩选中的项目根及 IDE 附加节点（caII-0-0）。
+- 同版本首轮验证（常规外观）：branch 含两个目录、mix 含文件和目录，均只开一层
+  （branch-0-0、mixed-0-0）。选 mix 递归展开只开此子树（subtree-0-0），选根则展开全树
+  （expandall-0-0）。更多 → Behavior → Open Directories with Single Click 默认关闭，
+  勾选后单击目录名即可折叠（options-0-1、behavior-0-2、checked-0-2、collapsed-0-0）。
+  减号隐藏再从侧栏打开保留展开状态（hidden-0-0、shown-0-0）。未测权限异常和超大树。
+- 源码对照 [detachhead/rebased ce76b45](https://github.com/detachhead/rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform)，
+  不假定与安装包同构建。`platform/ui.tree/.../DefaultTreeLayoutCache.kt` 和 `DefaultTreeUI.java`
+  在唯一子节点出现时经可见性和过滤器触发展开；`lang-impl/.../projectView/impl/ProjectViewTree.java`
+  限非点号目录，`ProjectViewImpl.java` 按设置匹配点击次数，`AbstractProjectViewPane.java`
+  与 `nodes/ProjectViewDirectoryHelper.java` 的普通视图不合并中间包名。
+  `projectView/actions/ExpandRecursivelyAction.kt` 和 `platform-api/.../DefaultTreeExpander.kt`
+  以选中路径为递归入口，折叠另见 `platform-tests/.../TreeExpandCollapseTest.java`。
+- Plico 映射：`project_files` 后台分页读取，`project_view` 处理行、键盘、选中与工具栏，
+  `layout_preferences` 持久化单击选项，`ui/editor_tabs` 复用侧栏隐藏逻辑。保留节点上限、
+  手动分页和刷新，不引入 IDE 的新建文件及 Scratches 节点。
+
+Windows 原生 Plico 对照（同一 TreeReview、150%、独立桌面，中文深色，2100×1500 物理像素），
+见 `artifacts/project-tree-chain/verified/`。01-entry 至 06-left 验证空目录、箭头不抢选择、
+文字选择、连续展开与左右方向键；07-collapsed 至 10-subtree 验证全部收至项目根、双击分叉、
+混合目录只开一层、递归只展开选中的 mix。11-options 至 17-checked 验证行为菜单、单击开关、
+隐藏再打开保留展开和勾选。18-all、19-refresh 验证从根递归展开、中文空格路径、刷新保留树。
+保留差异：侧栏宽度沿用用户布局，长路径截断；首个按钮仍为刷新，菜单只列已支持项。
+字体、选中右边距和图标仍有像素差异。可见目录在后台探测空状态，探测完成前可短暂显示箭头；
+递归每次最多读取 256 个目录，遇上限可再次触发，未加载页仍须手动加载。未做浅色或 WSL 实机对照。
+
 ## 当前窗口切换项目时的 Log 详情
 
 Windows Rebased 1.1.20（262.10968.SNAPSHOT），150% 独立桌面，两个各有一个提交的干净临时仓库和本地 bare。

@@ -864,16 +864,28 @@ pub fn save_tool_window_order(order: &crate::tool_window_order::Order) -> std::i
 
 /// Follow editor selection in Project; opt-in, like ProjectViewState.
 pub fn load_project_auto_follow() -> bool {
+    load_project_flag("project-auto-follow")
+}
+pub fn save_project_auto_follow(enabled: bool) -> std::io::Result<()> {
+    save_project_flag("project-auto-follow", enabled)
+}
+pub fn load_single_click_directories() -> bool {
+    load_project_flag("project-single-click-directories")
+}
+pub fn save_single_click_directories(enabled: bool) -> std::io::Result<()> {
+    save_project_flag("project-single-click-directories", enabled)
+}
+fn load_project_flag(name: &str) -> bool {
     let mut value = String::new();
     settings_path()
-        .and_then(|p| std::fs::File::open(p.with_file_name("project-auto-follow")).ok())
+        .and_then(|p| std::fs::File::open(p.with_file_name(name)).ok())
         .and_then(|f| f.take(16).read_to_string(&mut value).ok());
     value.trim() == "true"
 }
-pub fn save_project_auto_follow(enabled: bool) -> std::io::Result<()> {
+fn save_project_flag(name: &str, enabled: bool) -> std::io::Result<()> {
     let path = settings_path()
         .ok_or_else(|| std::io::Error::other("Settings directory unavailable"))?
-        .with_file_name("project-auto-follow");
+        .with_file_name(name);
     std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(path, if enabled { "true" } else { "false" })
 }

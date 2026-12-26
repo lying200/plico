@@ -1,5 +1,6 @@
 mod line_history;
 mod navigation;
+mod tree;
 use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -19,6 +20,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+use tree::{DirectoryLoad, LeafCache};
 
 actions!(
     project_browser,
@@ -45,11 +47,14 @@ pub struct HistoryRequested {
 }
 pub struct Open(pub PathBuf, pub bool, pub u64);
 pub struct OpenRepository(pub PathBuf);
+pub struct HideProject;
 pub struct ProjectView {
     root: PathBuf,
     current_source: Option<PathBuf>,
     revealing: bool,
     auto_follow: bool,
+    single_click: bool,
+    leaves: LeafCache,
     follow_pending: bool,
     project_showing: bool,
     follow_task: Task<()>,
@@ -73,6 +78,7 @@ pub struct ProjectView {
 }
 impl EventEmitter<Open> for ProjectView {}
 impl EventEmitter<OpenRepository> for ProjectView {}
+impl EventEmitter<HideProject> for ProjectView {}
 impl Drop for ProjectView {
     fn drop(&mut self) {
         self.token.cancel();
@@ -97,6 +103,8 @@ impl ProjectView {
             current_source: None,
             revealing: false,
             auto_follow: plico::layout_preferences::load_project_auto_follow(),
+            single_click: plico::layout_preferences::load_single_click_directories(),
+            leaves: LeafCache::default(),
             follow_pending: false,
             project_showing: false,
             follow_task: Task::ready(()),
@@ -119,7 +127,7 @@ impl ProjectView {
             task: Task::ready(()),
         };
         s.rebuild();
-        s.expand(PathBuf::new(), cx);
+        s.load_directory(PathBuf::new(), DirectoryLoad::Chain, cx);
         s
     }
     fn rebuild(&mut self) {
@@ -259,6 +267,7 @@ impl ProjectView {
                     return;
                 }
                 s.loading = None;
+                s.leaves = LeafCache::default();
                 match result {
                     Ok(tree) => {
                         s.directories = tree.directories;
@@ -290,17 +299,22 @@ impl ProjectView {
         });
         cx.notify();
     }
-    fn expand(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.directories.contains_key(&path) {
-            return;
-        }
-        self.load_directory(path, false, cx);
-    }
-    fn load_directory(&mut self, path: PathBuf, more: bool, cx: &mut Context<Self>) {
+    fn load_directory(&mut self, path: PathBuf, mode: DirectoryLoad, cx: &mut Context<Self>) {
         self.cancel_reveal();
         if self.loading.as_ref() == Some(&path) {
             return;
         }
+        let more = mode == DirectoryLoad::More;
+        let closed = if mode == DirectoryLoad::Recursive {
+            self.closed_branches(&path)
+        } else {
+            vec![path.clone()]
+        };
+        if closed.is_empty() {
+            return;
+        }
+        let remaining = project_files::DISPLAY_NODE_LIMIT
+            .saturating_sub(self.directories.values().map(Vec::len).sum());
         let cursor = if more {
             let Some(cursor) = self.cursors.get(&path).cloned() else {
                 return;
@@ -323,7 +337,27 @@ impl ProjectView {
             let query = path.clone();
             let result = cx
                 .background_spawn(async move {
-                    Project::new(root)?.children_page(&query, cursor.as_ref(), &token)
+                    let project = Project::new(root)?;
+                    if let Some(cursor) = cursor {
+                        let page = project.children_page(&query, Some(&cursor), &token)?;
+                        let mut tree = project_files::RefreshedTree::default();
+                        if page.entries.len() > remaining {
+                            tree.limited = true;
+                        } else {
+                            if let Some(cursor) = page.next {
+                                tree.cursors.insert(query.clone(), cursor);
+                            }
+                            tree.directories.insert(query, page.entries);
+                        }
+                        Ok(tree)
+                    } else {
+                        project.expand_folders(
+                            closed,
+                            mode == DirectoryLoad::Recursive,
+                            remaining,
+                            &token,
+                        )
+                    }
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -332,35 +366,7 @@ impl ProjectView {
                 }
                 s.loading = None;
                 match result {
-                    Ok(page) => {
-                        let used: usize = s.directories.values().map(Vec::len).sum();
-                        if used + page.entries.len() > project_files::DISPLAY_NODE_LIMIT {
-                            s.error = Some("Collapse folders before loading more entries".into());
-                        } else {
-                            let first_new = if more {
-                                page.entries.first().map(|e| e.path.clone())
-                            } else {
-                                None
-                            };
-                            if let Some(cursor) = page.next {
-                                s.cursors.insert(path.clone(), cursor);
-                            } else {
-                                s.cursors.remove(&path);
-                            }
-                            s.directories.entry(path).or_default().extend(page.entries);
-                            s.rebuild();
-                            if let Some(first) = first_new {
-                                if let Some(index) = s
-                                    .rows
-                                    .iter()
-                                    .position(|(e, _, more)| !more && e.path == first)
-                                {
-                                    s.active = index;
-                                    s.scroll.scroll_to_item(index, ScrollStrategy::Top);
-                                }
-                            }
-                        }
-                    }
+                    Ok(tree) => s.accept_expansion(tree, &path, more),
                     Err(project_files::Error::ChangedDuringRead) => {
                         s.directories.retain(|p, _| !p.starts_with(&path));
                         s.cursors.retain(|p, _| !p.starts_with(&path));
@@ -389,7 +395,12 @@ impl ProjectView {
         self.loading = None;
         self.directories.retain(|p, _| !p.starts_with(path));
         self.cursors.retain(|p, _| !p.starts_with(path));
+        self.leaves = LeafCache::default();
+        self.error = None;
         self.rebuild();
+        if std::mem::take(&mut self.external_refresh_pending) {
+            self.refresh(cx);
+        }
         cx.notify();
     }
     fn open(&mut self, cx: &mut Context<Self>) {
@@ -399,17 +410,11 @@ impl ProjectView {
             return;
         };
         if more {
-            self.load_directory(entry.path, true, cx);
+            self.load_directory(entry.path, DirectoryLoad::More, cx);
             return;
         }
         match entry.kind {
-            Kind::Directory => {
-                if self.directories.contains_key(&entry.path) {
-                    self.collapse(&entry.path, cx);
-                } else {
-                    self.expand(entry.path, cx);
-                }
-            }
+            Kind::Directory => self.toggle_folder(entry.path, cx),
             Kind::File => cx.emit(Open(entry.path, false, self.preview_generation)),
             _ => {
                 self.error = Some("Linked or special files are not opened".into());
@@ -482,8 +487,6 @@ impl Render for ProjectView {
         self.schedule_follow(window, cx);
         let selection_color = crate::ui_style::row_selection(&self.focus, window, cx);
         let row_height = crate::ui_style::tree_row_height(cx);
-        let owner = cx.entity().downgrade();
-        let follow = self.auto_follow;
         v_flex()
             .size_full()
             .bg(rgb(crate::ui_theme::color(cx, 0x18191a, 0xffffff)))
@@ -491,60 +494,8 @@ impl Render for ProjectView {
             .overflow_hidden()
             .key_context("ProjectBrowser")
             .track_focus(&self.focus)
-            .child(
-                h_flex()
-                    .h(px(36.))
-                    .px_3()
-                    .child(t("Project"))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("project-refresh")
-                            .ghost()
-                            .icon(Icon::default().path("jb/refresh_dark.svg").size(px(16.)))
-                            .tooltip(t("Refresh"))
-                            .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
-                    )
-                    .child(
-                        Button::new("project-locate")
-                            .ghost()
-                            .icon(Icon::default().path("jb/locate_dark.svg").size(px(16.)))
-                            .tooltip(t("Select Opened File"))
-                            .disabled(self.current_source.is_none())
-                            .on_click(cx.listener(|s, _, w, cx| s.reveal_current(w, cx))),
-                    )
-                    .child(
-                        Button::new("project-collapse-all")
-                            .ghost()
-                            .icon(
-                                Icon::default()
-                                    .path("jb/collapseAll_dark.svg")
-                                    .size(px(16.)),
-                            )
-                            .tooltip(t("Collapse All"))
-                            .on_click(cx.listener(|s, _, _, cx| s.collapse_all(cx))),
-                    )
-                    .child(
-                        Button::new("project-options")
-                            .ghost()
-                            .icon(
-                                Icon::default()
-                                    .path("jb/moreVertical_dark.svg")
-                                    .size(px(16.)),
-                            )
-                            .tooltip(t("View Options"))
-                            .dropdown_menu(move |menu, _, _| {
-                                let owner = owner.clone();
-                                menu.item(
-                                    PopupMenuItem::new(t("Always Select Opened File"))
-                                        .checked(follow)
-                                        .on_click(move |_, _, cx| {
-                                            let _ =
-                                                owner.update(cx, |s, cx| s.toggle_auto_follow(cx));
-                                        }),
-                                )
-                            }),
-                    ),
-            )
+            .child(self.toolbar(cx))
+            .child(div().h(px(4.)).flex_shrink_0())
             .on_action(cx.listener(|s, _: &CollapseAll, _, cx| s.collapse_all(cx)))
             .on_action(cx.listener(|s, _: &Up, w, cx| s.step(false, w, cx)))
             .on_action(cx.listener(|s, _: &Down, w, cx| s.step(true, w, cx)))
@@ -561,29 +512,20 @@ impl Render for ProjectView {
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &OpenFile, _, cx| s.open(cx)))
-            .on_action(cx.listener(|s, _: &Expand, _, cx| {
-                if let Some((e, _, more)) = s.rows.get(s.active).cloned() {
-                    if more {
-                        s.load_directory(e.path, true, cx);
-                    } else if e.kind == Kind::Directory {
-                        s.expand(e.path, cx);
-                    }
-                }
-            }))
-            .on_action(cx.listener(|s, _: &Collapse, _, cx| {
-                if let Some((e, _, _)) = s.rows.get(s.active).cloned() {
-                    s.collapse(&e.path, cx);
-                }
-            }))
+            .on_action(cx.listener(|s, _: &Expand, w, cx| s.horizontal(true, w, cx)))
+            .on_action(cx.listener(|s, _: &Collapse, w, cx| s.horizontal(false, w, cx)))
             .child(
                 uniform_list(
                     "project-tree",
                     self.rows.len(),
                     cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                        s.probe_visible(range.clone(), cx);
                         range
                             .map(|i| {
                                 let (entry, depth, more) = s.rows[i].clone();
                                 let expanded = s.directories.contains_key(&entry.path);
+                                let root_row = !more && depth == 0;
+                                let toggle_path = entry.path.clone();
                                 let repository_path = entry.path.clone();
                                 let repository_owner = cx.entity().downgrade();
                                 let directory = entry.kind == Kind::Directory;
@@ -635,33 +577,56 @@ impl Render for ProjectView {
                                     )
                                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                                         s.select(i);
-                                        if more || e.click_count() == 2 {
+                                        if more
+                                            || e.click_count()
+                                                == if directory && s.single_click { 1 } else { 2 }
+                                        {
                                             s.open(cx);
                                         } else {
                                             s.preview(false, w, cx);
                                         }
                                     }))
-                                    .child(div().id(("project-expand", i)).w(px(16.)).when(
-                                        !more && entry.kind == Kind::Directory,
-                                        |d| {
-                                            d.child(
-                                                Icon::default()
-                                                    .path(if expanded {
-                                                        "jb/chevronDown_dark.svg"
-                                                    } else {
-                                                        "jb/chevronRight_dark.svg"
-                                                    })
-                                                    .size(px(16.)),
-                                            )
-                                            .on_click(
-                                                cx.listener(move |s, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    s.select(i);
-                                                    s.open(cx);
-                                                }),
-                                            )
-                                        },
-                                    ))
+                                    .child(
+                                        div()
+                                            .id(("project-expand", i))
+                                            .flex_shrink_0()
+                                            .w(px(16.))
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .when(
+                                                !more && directory && !s.empty(&entry.path),
+                                                |d| {
+                                                    d.child(
+                                                        Icon::default()
+                                                            .path(if expanded {
+                                                                "jb/chevronDown_dark.svg"
+                                                            } else {
+                                                                "jb/chevronRight_dark.svg"
+                                                            })
+                                                            .size(px(16.)),
+                                                    )
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|s, _, window, cx| {
+                                                            cx.stop_propagation();
+                                                            s.focus.focus(window, cx);
+                                                        }),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |s, e: &ClickEvent, _, cx| {
+                                                            cx.stop_propagation();
+                                                            if e.click_count() == 1 {
+                                                                s.toggle_folder(
+                                                                    toggle_path.clone(),
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    ))
+                                                },
+                                            ),
+                                    )
                                     .when(!more, |row| {
                                         row.child(
                                             img(if entry.kind == Kind::Directory {
@@ -676,7 +641,27 @@ impl Render for ProjectView {
                                             .flex_shrink_0(),
                                         )
                                     })
-                                    .child(div().truncate().child(name))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .when(root_row, |d| {
+                                                d.font_weight(FontWeight::SEMIBOLD).flex_shrink_0()
+                                            })
+                                            .child(name),
+                                    )
+                                    .when(root_row, |row| {
+                                        row.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(rgb(crate::ui_theme::color(
+                                                    cx, 0x818594, 0x6c707e,
+                                                )))
+                                                .child(crate::ui_style::project_display_path(
+                                                    &s.root,
+                                                )),
+                                        )
+                                    })
                                     .map(|row| {
                                         if more {
                                             return row.into_any_element();
@@ -1919,7 +1904,13 @@ mod context_menu_tests {
             gpui::component::Root::new(view, window, cx)
         });
         cx.update(|w, cx| w.draw(cx).clear(cx));
-        let press = point(px(100.), px(100.)); // header 36 + root 24 + file 24 + folder
+        // Third row, centered at the test window's actual font scale.
+        let press = cx.update(|_, cx| {
+            point(
+                px(100.),
+                px(44.) + crate::ui_style::tree_row_height(cx) * 2.5,
+            )
+        });
         cx.simulate_mouse_down(press, MouseButton::Right, Default::default());
         cx.simulate_mouse_up(press, MouseButton::Right, Default::default());
         cx.run_until_parked();

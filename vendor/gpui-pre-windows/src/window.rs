@@ -93,8 +93,16 @@ pub struct WindowsWindowState {
     pub(crate) a11y: RefCell<Option<A11yState>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum DropTargetState {
+    Unregistered,
+    Registered,
+    Destroying,
+}
+
 pub(crate) struct WindowsWindowInner {
     hwnd: HWND,
+    drop_target_state: Cell<DropTargetState>,
     pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
     drop_target_helper: IDropTargetHelper,
     pub(crate) state: WindowsWindowState,
@@ -286,6 +294,7 @@ impl WindowsWindowInner {
 
         Ok(Rc::new(Self {
             hwnd,
+            drop_target_state: Cell::new(DropTargetState::Unregistered),
             dialog_owner: crate::dialog::DialogOwner::new(hwnd),
             drop_target_helper: context.drop_target_helper.clone(),
             state,
@@ -650,20 +659,22 @@ impl Drop for WindowsWindow {
             windows.remove(&self.handle.window_id());
         });
         self.0.dialog_owner.close();
-        unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
-        // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
-        // resulting visibility report has nothing to notify.
+        // Discard queued visibility reports on both native and GPUI closes.
         self.0.state.callbacks.visibility_change.take();
+        if self.0.drop_target_state.get() == DropTargetState::Destroying {
+            return;
+        }
+        unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
         // clone this `Rc` to prevent early release of the pointer
         let this = self.0.clone();
         self.0
             .executor
             .spawn(async move {
                 this.dialog_owner.when_idle().await;
-                let handle = this.hwnd;
-                unsafe {
-                    RevokeDragDrop(handle).log_err();
-                    DestroyWindow(handle).log_err();
+                // A native close may have destroyed (and recycled) this HWND
+                // while a dialog still owned the window.
+                if this.drop_target_state.get() != DropTargetState::Destroying {
+                    unsafe { DestroyWindow(this.hwnd).log_err() };
                 }
             })
             .detach();
@@ -1508,6 +1519,15 @@ unsafe extern "system" fn window_procedure(
     }
     let inner = unsafe { &*ptr };
     let result = if let Some(inner) = inner.upgrade() {
+        // OLE holds an Rc to the window through IDropTarget. Revoke while
+        // the HWND is still valid, before GPUI's close callback can drop it.
+        // Both native and programmatic close go through WM_DESTROY.
+        if msg == WM_DESTROY
+            && inner.drop_target_state.replace(DropTargetState::Destroying)
+                == DropTargetState::Registered
+        {
+            unsafe { RevokeDragDrop(hwnd).log_err() };
+        }
         if msg == WM_NCDESTROY {
             inner.dialog_owner.close();
         }
@@ -1563,6 +1583,7 @@ fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
         RegisterDragDrop(window_handle, &drag_drop_handler)
             .context("unable to register drag-drop event")?;
     }
+    window.drop_target_state.set(DropTargetState::Registered);
     Ok(())
 }
 

@@ -42,6 +42,8 @@ cargo test --locked --manifest-path tools/test-runner/Cargo.toml
 
 **证据。** 从 `Results:` 找到 `artifacts/test-runs/<id>/`。核对 `environment.txt`、各阶段的 `*-stdout.log`、`*-stderr.log`、`*-status.txt` 及 `default/*.xml`。失败时先看 `cases/*.txt` 指向的隔离目录。若编译或启动提前失败，保留原始错误并注明哪些测试未执行。
 
+在多个工作树间切换时，确认 `Results:` 位于本次要测的仓库。测试启动器会在编译时记录源码目录，共享构建缓存可能复用另一份检出的启动器。可在 `cargo run` 的 `--` 前加 `--target-dir ./artifacts/test-runner`，让各工作树单独构建启动器。
+
 ## GPUI 交互与异步回归
 
 优先用 GPUI 事件测试反复验证交互。把系统输入、可见性和平台差异留给实机验收，滚动由用户手测。

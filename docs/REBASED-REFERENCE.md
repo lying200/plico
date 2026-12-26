@@ -16873,3 +16873,34 @@ src/git.rs 仅在无过滤、以 HEAD 为唯一起点遍历历史时直接复用
 Windows 原生 Git 查询启动时的进程内存峰值见 spike01 和 capPeak01 的 Linear10k.csv.trace。
 src/git/read_slots.rs 对 read_stream_input 采用可取消的并发限制。该限制针对本机
 Git for Windows 的启动成本，未改动上游交互、写入调度或常驻 WSL 查询。
+
+### 错位连接线的临时绘制区域
+
+沿用上文 Rebased 1.1.20 的 `reference/diff/wideoffset.png` 及 ce76b45 的
+DiffDividerDrawUtil.drawTrapezium、DiffDrawUtil.drawCurveTrapezium。分隔区沿用局部
+坐标 0 到 width，曲线仍按原行的纵坐标连接，增删空端保留细边。Plico 改前的 Windows
+实测见 `artifacts/rc02/screens/roundOffset02/split.png`、unified.png 和 resplit.png。
+在隔离的 Offset10k 仓库中选中首条提交、双击 review.txt，再切换两种布局。重复出现的
+错位修改和空端曲线在双栏中可见。仅优化 vendor/gpui-pre-windows 的 DirectX 临时画布，
+将可见路径批次平移到局部原点，最终裁剪、渐变、图案和交互仍按窗口坐标处理。
+复测见 `artifacts/rc02/screens/finalOffset01/` 下的 split、unified、resplit 和 closed。
+与 roundOffset02 同名截图逐像素一致。和原生参考一样，双栏保留了增删空端与跨行曲线。
+等高替换另见 finalMem1/diff.png 和 steady.png。以上是固定样本，未覆盖所有缩放比例。
+
+### 关闭独立项目窗口后的资源释放
+
+Windows Rebased 1.1.20 的隔离验证见 `artifacts/rc03/reference/close/`。
+01-first、02-recent、03-prompt 显示独立测试项目 TreeReview 在顶栏选择最近项目
+Nova，选择 New Window。04-first-inactive、05-second 和 06-first-again 记录两个窗口、
+关闭 Nova 后原窗口和单条 Log 仍在，焦点回到项目树。未验证编辑草稿提示。
+对照 ce76b45 的 ReopenProjectAction.kt、ProjectUtil.kt、ProjectManagerImpl.kt
+和 ProjectFrameHelper.kt，确认独立窗口生命周期、关闭项目与释放对应框架的顺序。
+其中 CloseProjectWindowHelper.kt 负责项目窗口关闭，ProjectFrameHelper.dispose 释放框架。
+Plico 保留 src/ui.rs 保存检查和现有焦点规则。Windows 原生拖放处理器持有窗口及
+DirectX 资源，需在窗口销毁时同步注销。此项属于本地平台资源管理。
+修复前 `artifacts/rc02/screens/winTrace01/` 和 winTrace02 中，五轮新窗口句柄均销毁，
+关闭后独立显存仍随轮次增长。目录内的 gpu.jsonl、acceptance.log 和截图用于复验。
+复测见同目录的 finalWindows01 和 finalWindows02。两组均从 Stress100 的最近项目菜单
+打开云端 Demo，选择独立窗口，分别以 2100×1500 和 1440×1080 关闭五次。对照 baseline、
+other1 和 original5，原窗口保留 Commit 01000 和 file-000.rs，选中底色与悬浮提示随焦点变化。
+两组均未再出现显存逐次累积，第一次额外分配的显存没有全部回落。未覆盖不同 DPI。

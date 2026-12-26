@@ -11,7 +11,8 @@ cbuffer GlobalParams: register(b0) {
 
 cbuffer BatchParams: register(b1) {
     uint batch_start_index;
-    uint3 batch_pad;
+    uint batch_pad;
+    float2 path_origin;
 };
 
 Texture2D<float4> t_sprite: register(t0);
@@ -985,7 +986,7 @@ PathVertexOutput path_rasterization_vertex(uint vertex_id: SV_VertexID) {
     PathRasterizationSprite sprite = path_rasterization_sprites[vertex_id];
 
     PathVertexOutput output;
-    output.position = to_device_position_impl(sprite.xy_position);
+    output.position = to_device_position_impl(sprite.xy_position - path_origin);
     output.st_position = sprite.st_position;
     output.vertex_id = vertex_id;
     output.clip_distance = distance_from_clip_rect_impl(sprite.xy_position, sprite.bounds);
@@ -1014,7 +1015,7 @@ float4 path_rasterization_fragment(PathFragmentInput input): SV_Target {
     GradientColor gradient = prepare_gradient_color(
         background.tag, background.color_space, background.solid, background.colors);
 
-    float4 color = gradient_color(background, input.position.xy, bounds,
+    float4 color = gradient_color(background, input.position.xy + path_origin, bounds,
         gradient.solid, gradient.color0, gradient.color1);
     return float4(color.rgb * color.a * alpha, alpha * color.a);
 }
@@ -1046,7 +1047,7 @@ PathSpriteVertexOutput path_sprite_vertex(uint vertex_id: SV_VertexID, uint spri
     float2 screen_position = sprite.bounds.origin + unit_vertex * sprite.bounds.size;
     uint texture_width, texture_height;
     t_sprite.GetDimensions(texture_width, texture_height);
-    float2 texture_coords = screen_position / float2(texture_width, texture_height);
+    float2 texture_coords = (screen_position - path_origin) / float2(texture_width, texture_height);
 
     PathSpriteVertexOutput output;
     output.position = device_position;

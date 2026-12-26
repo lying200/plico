@@ -240,6 +240,8 @@ impl DirectXRenderer {
                 .VSSetConstantBuffers(1, Some(slice::from_ref(&self.globals.batch_params_buffer)));
             device_context
                 .PSSetConstantBuffers(0, Some(slice::from_ref(&self.globals.global_params_buffer)));
+            device_context
+                .PSSetConstantBuffers(1, Some(slice::from_ref(&self.globals.batch_params_buffer)));
         }
         Ok(())
     }
@@ -622,13 +624,29 @@ impl DirectXRenderer {
 
         let devices = self.devices.as_ref().context("devices missing")?;
         let resources = self.resources.as_mut().context("resources missing")?;
-        let mut extent = (1_u32, 1_u32);
+        // A narrow batch (e.g. a diff divider) can be far from the top left.
+        // Keep a one-pixel sampling border and translate by whole device pixels
+        // so that the MSAA sample grid stays aligned with the main target.
+        let mut origin = [u32::MAX; 2];
+        let mut end = [0_u32; 2];
         for path in paths {
             let bounds = path.clipped_bounds();
-            extent.0 = extent.0.max((bounds.right().0.ceil().max(0.) as u32).saturating_add(1));
-            extent.1 = extent.1.max((bounds.bottom().0.ceil().max(0.) as u32).saturating_add(1));
+            origin[0] = origin[0].min((bounds.left().0.floor() as u32).saturating_sub(1));
+            origin[1] = origin[1].min((bounds.top().0.floor() as u32).saturating_sub(1));
+            end[0] = end[0].max((bounds.right().0.ceil() as u32).saturating_add(1));
+            end[1] = end[1].max((bounds.bottom().0.ceil() as u32).saturating_add(1));
         }
+        let extent = (end[0].saturating_sub(origin[0]), end[1].saturating_sub(origin[1]));
         resources.ensure_path_surfaces(&devices.device, extent)?;
+        // Both passes use the same origin. Other primitive batches overwrite it.
+        update_buffer(
+            &devices.device_context,
+            self.globals.batch_params_buffer.as_ref().context("batch params buffer missing")?,
+            &[BatchParams {
+                path_origin: [origin[0] as f32, origin[1] as f32],
+                ..Default::default()
+            }],
+        )?;
         // Clear intermediate MSAA texture
         unsafe {
             devices.device_context.ClearRenderTargetView(
@@ -923,9 +941,7 @@ impl DirectXResources {
         })
     }
 
-    // Keep original pixel coordinates and MSAA quality, but only allocate the
-    // top-left rectangle covering the batch. The sprite shader queries texture
-    // dimensions instead of assuming they equal the window viewport.
+    // The sprite shader queries the actual texture size for the local batch.
     fn ensure_path_surfaces(&mut self, device: &ID3D11Device, extent: (u32, u32)) -> Result<()> {
         let width = extent.0.min(self.viewport.Width as u32).max(1);
         let height = extent.1.min(self.viewport.Height as u32).max(1);
@@ -1114,7 +1130,8 @@ struct GlobalParams {
 #[repr(C, align(16))]
 struct BatchParams {
     start_index: u32,
-    _padding: [u32; 3],
+    _padding: u32,
+    path_origin: [f32; 2],
 }
 
 const _: () = assert!(std::mem::size_of::<BatchParams>() == 16);
@@ -1693,7 +1710,7 @@ fn update_batch_start(
         buffer,
         &[BatchParams {
             start_index: first_instance,
-            _padding: [0; 3],
+            ..Default::default()
         }],
     )
 }

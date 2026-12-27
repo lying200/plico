@@ -1,5 +1,6 @@
-# Preserve verified upstream bytes, including two original whitespace exceptions.
+# Preserve verified upstream bytes, including original whitespace exceptions.
 texts/* -text
 index.json text eol=lf
+texts/8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac.txt whitespace=-blank-at-eof
 texts/c6dff146a9f31848ac296faa5a08a4253caf2c384c86f906dc99e7fc0a39cc8c.txt whitespace=-blank-at-eol
 texts/ee006f02a3d856df282e409be2a86e24a65bb573a98b9c28343771141351bb6b.txt whitespace=-blank-at-eof

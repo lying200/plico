@@ -205,6 +205,7 @@ pub struct Review {
     source_token: Cancel,
     source_generation: u64,
     definition: definition::State,
+    definition_hover: Option<definition::Hover>,
     adjacent_task: Task<()>,
     adjacent_token: Cancel,
     adjacent_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
@@ -225,6 +226,7 @@ pub struct Review {
     file_tabs: Vec<Entity<crate::project_view::FileTab>>,
     documents: crate::editing::Documents,
     editor_tabs: plico::editor_tabs_state::Tabs<EntityId>,
+    tab_strip: chrome::TabStrip,
     review_history: review_navigation::History,
     bottom_preview: bool,
     log_files_options: layout_preferences::LogFilesOptions,
@@ -419,6 +421,7 @@ impl Review {
             source_token: Cancel::default(),
             source_generation: 0,
             definition: Default::default(),
+            definition_hover: None,
             adjacent_task: Task::ready(()),
             adjacent_token: Cancel::default(),
             adjacent_menu: None,
@@ -439,6 +442,7 @@ impl Review {
             file_tabs: Vec::new(),
             documents: Self::new_documents(cx),
             editor_tabs: Default::default(),
+            tab_strip: Default::default(),
             review_history: Default::default(),
             saved_changes_available: false,
             stash_open: false,
@@ -533,6 +537,7 @@ impl Review {
         cx.observe_window_activation(window, |s, window, cx| {
             s.shift_taps = Default::default();
             if !window.is_window_active() {
+                s.clear_definition_hover(cx);
                 drop(s.documents.save_all(cx));
             }
             cx.notify();
@@ -780,8 +785,6 @@ impl Render for Review {
                                 .px_2()
                                 .gap_2()
                                 .items_center()
-                                .child(gpui_kit::img(crate::assets::APP_ICON).size(px(20.)))
-                                .child("Plico")
                                 .child(div().flex_1())
                                 .child(
                                     titlebar_button("welcome-settings")
@@ -817,15 +820,19 @@ impl Render for Review {
                                 .border_color(rgb(crate::ui_theme::palette(cx).border))
                                 .child(
                                     h_flex()
-                                        .gap_2()
+                                        .gap(px(10.))
                                         .items_center()
-                                        .child(gpui_kit::img(crate::assets::APP_ICON).size(px(32.)))
-                                        .child(div().text_size(px(16.)).child("Plico")),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(rgb(crate::ui_theme::palette(cx).muted))
-                                        .child(env!("CARGO_PKG_VERSION")),
+                                        .child(gpui_kit::img(crate::assets::APP_ICON).size(px(28.)))
+                                        .child(
+                                            v_flex().child("Plico").child(
+                                                div()
+                                                    .text_size(cx.theme().font_size - px(1.))
+                                                    .text_color(rgb(
+                                                        crate::ui_theme::palette(cx).muted
+                                                    ))
+                                                    .child(env!("CARGO_PKG_VERSION")),
+                                            ),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -909,8 +916,15 @@ impl Render for Review {
             .bg(rgb(crate::ui_theme::palette(cx).shell))
             .track_focus(&self.focus)
             .key_context("Review")
-            .on_modifiers_changed(cx.listener(Self::shift_changed))
+            .on_modifiers_changed(cx.listener(|s, e: &ModifiersChangedEvent, w, cx| {
+                s.shift_changed(e, w, cx);
+                s.update_definition_hover(w.mouse_position(), e.modifiers, w, cx);
+            }))
+            .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, w, cx| {
+                s.update_definition_hover(event.position, event.modifiers, w, cx);
+            }))
             .capture_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, w, cx| {
+                s.clear_definition_hover(cx);
                 s.shift_taps = Default::default();
                 s.dismiss_definition(cx);
                 if event.button == MouseButton::Left && event.modifiers.control && !event.modifiers.alt
@@ -928,6 +942,7 @@ impl Render for Review {
                 }
             }))
             .capture_key_down(cx.listener(|s, _, _, cx| {
+                s.clear_definition_hover(cx);
                 s.shift_taps = Default::default();
                 s.dismiss_definition(cx);
             }))

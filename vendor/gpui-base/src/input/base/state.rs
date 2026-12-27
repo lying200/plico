@@ -659,6 +659,24 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.last_bounds
     }
 
+    /// UTF-8 byte offset over a rendered glyph, excluding the gutter and virtual space.
+    pub fn text_offset_at_point(&self, point: Point<Pixels>) -> Option<usize> {
+        let layout = self.last_layout.as_ref()?;
+        if !self.input_bounds.contains(&point)
+            || point.x < self.input_bounds.left() + layout.line_number_width
+        {
+            return None;
+        }
+        let local = point - self.last_bounds?.origin;
+        for (i, line) in layout.lines.iter().enumerate() {
+            let origin = gpui::point(layout.line_number_width, layout.line_top(i));
+            if let Some(ix) = line.index_for_position(local - origin, layout) {
+                return Some(layout.visible_line_byte_offsets[i] + ix);
+            }
+        }
+        None
+    }
+
     pub fn diagnostic_popover(&self) -> Option<Rc<crate::input::DiagnosticEntry>> {
         self.diagnostic_popover.clone()
     }
@@ -1404,6 +1422,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// nothing. See [`Self::value`] when an owned string is wanted.
     pub fn text(&self) -> &Rope {
         &self.text
+    }
+
+    /// Check a cloned snapshot in constant time. An equal replacement may invalidate it.
+    pub fn has_text_snapshot(&self, snapshot: &Rope) -> bool {
+        ropey::extra::esoterica::ropes_are_instances(&self.text, snapshot)
     }
 
     /// Return the (0-based) [`Position`] of the cursor.
@@ -4687,25 +4710,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let last_layout = self.last_layout.as_ref()?;
-        // The viewport and its gutter stay fixed. Only the content origin moves
-        // with the text, so its translated bounds cannot be used for clipping.
-        if !self.input_bounds.contains(&point)
-            || point.x < self.input_bounds.left() + last_layout.line_number_width
-        {
-            return None;
-        }
-        let line_point = point - self.last_bounds?.origin;
-
-        for (vi, line) in last_layout.lines.iter().enumerate() {
-            let y_offset = last_layout.line_top(vi);
-            let offset = last_layout.visible_line_byte_offsets[vi];
-            if let Some(utf8_index) = line.index_for_position(line_point - gpui::point(last_layout.line_number_width, y_offset), last_layout) {
-                return Some(self.offset_to_utf16(offset + utf8_index));
-            }
-        }
-
-        None
+        self.text_offset_at_point(point).map(|offset| self.offset_to_utf16(offset))
     }
 }
 

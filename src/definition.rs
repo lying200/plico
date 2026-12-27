@@ -151,6 +151,31 @@ fn identifier(node: Node<'_>) -> bool {
     )
 }
 
+/// One syntax snapshot for a Ctrl gesture. No project search or disk I/O.
+pub(crate) struct HoverSyntax {
+    tree: Tree,
+    text: String,
+}
+
+impl HoverSyntax {
+    pub(crate) fn new(path: &Path, source: &Rope) -> Option<Self> {
+        if source.len() > MAX_SOURCE {
+            return None;
+        }
+        let text = source.to_string();
+        let tree = parse(file_language(path), &text)?;
+        Some(Self { tree, text })
+    }
+
+    pub(crate) fn range(&self, offset: usize) -> Option<std::ops::Range<usize>> {
+        let (node, _) = symbol(&self.tree, &self.text, offset)?;
+        // Keyboard navigation also accepts a caret just after the token.
+        node.byte_range()
+            .contains(&offset)
+            .then(|| node.byte_range())
+    }
+}
+
 fn symbol<'a>(tree: &'a Tree, text: &'a str, offset: usize) -> Option<(Node<'a>, &'a str)> {
     if !text.is_char_boundary(offset) {
         return None;
@@ -476,10 +501,15 @@ fn preferred(path: &Path, imports: &[&str]) -> bool {
 }
 
 pub fn resolve(q: Request, cancel: &Cancel) -> Result<Matches, &'static str> {
-    resolve_open(q, cancel, &Drafts::default())
+    resolve_open(q, cancel, &Drafts::default(), &[])
 }
 
-pub fn resolve_open(q: Request, cancel: &Cancel, open: &Drafts) -> Result<Matches, &'static str> {
+pub fn resolve_open(
+    q: Request,
+    cancel: &Cancel,
+    open: &Drafts,
+    tab_paths: &[PathBuf],
+) -> Result<Matches, &'static str> {
     if cancel.cancelled() {
         return Err(NONE);
     }
@@ -508,7 +538,7 @@ pub fn resolve_open(q: Request, cancel: &Cancel, open: &Drafts) -> Result<Matche
     if !qualified && shadowed(node, &q.text, word) {
         return Err(NONE);
     }
-    if let Some(result) = usages::at_declaration(&q, &tree, node, word, open, cancel) {
+    if let Some(result) = usages::at_declaration(&q, &tree, node, word, open, tab_paths, cancel) {
         return result;
     }
     if !qualified && family(lang) == "javascript" {

@@ -25,6 +25,9 @@ pub trait DefinitionProvider {
 
 #[derive(Clone, Default)]
 pub(crate) struct HoverDefinition {
+    // Applications doing their own navigation need only the decoration,
+    // never a fabricated LSP location or a second click handler.
+    navigation: Option<(Range<usize>, gpui::Hsla)>,
     /// The range of the symbol that triggered the hover.
     symbol_range: Range<usize>,
     pub(crate) locations: Rc<Vec<lsp_types::LocationLink>>,
@@ -206,9 +209,36 @@ impl InputBaseState<EditorMode> {
 /// These read the editor's own state; they sit here rather than on the element
 /// because the element has nothing to do with the answer.
 impl InputBaseState<EditorMode> {
+    /// Decorate an application-managed navigation link, in UTF-8 byte offsets.
+    pub fn set_navigation_link(
+        &mut self,
+        link: Option<(Range<usize>, gpui::Hsla)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.extras.hover_definition.navigation != link {
+            self.extras.hover_definition.navigation = link;
+            cx.notify();
+        }
+    }
+
+    pub fn navigation_link(&self) -> Option<&Range<usize>> {
+        self.extras.hover_definition.navigation.as_ref().map(|(range, _)| range)
+    }
+
     /// The range highlighted while Cmd-hovering a symbol, with its style.
     pub(crate) fn hover_definition_style(&self) -> Option<(Range<usize>, HighlightStyle)> {
         let editor = self;
+        if let Some((range, color)) = &editor.extras.hover_definition.navigation {
+            return Some((range.clone(), HighlightStyle {
+                color: Some(*color),
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(*color),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+        }
         if editor.extras.hover_definition.is_empty() {
             return None;
         };
@@ -228,15 +258,10 @@ impl InputBaseState<EditorMode> {
 
     /// The hitbox that makes a Cmd-hovered symbol clickable.
     pub(crate) fn hover_definition_hitbox(&self, window: &mut Window) -> Option<Hitbox> {
-        let editor = self;
-        if editor.extras.hover_definition.is_empty() {
-            return None;
-        };
-
-        let Some(bounds) = editor.range_to_bounds(&editor.extras.hover_definition.symbol_range)
-        else {
-            return None;
-        };
+        let hover = &self.extras.hover_definition;
+        let range = self.navigation_link()
+            .or_else(|| (!hover.is_empty()).then_some(&hover.symbol_range))?;
+        let bounds = self.range_to_bounds(range)?;
 
         Some(window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
     }

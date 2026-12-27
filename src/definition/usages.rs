@@ -39,6 +39,7 @@ pub(super) fn at_declaration(
     node: Node<'_>,
     name: &str,
     open: &Drafts,
+    tab_paths: &[PathBuf],
     cancel: &Cancel,
 ) -> Option<Result<Matches, &'static str>> {
     let decl = node.parent()?;
@@ -78,29 +79,56 @@ pub(super) fn at_declaration(
         cancel,
     );
     let mut incomplete = false;
-    if external {
+    if external && (!open.is_empty() || !tab_paths.is_empty()) {
         let mut bytes = 0;
         let mut paths = open
             .keys()
-            .filter(|p| family(file_language(p)) == "javascript")
+            .chain(tab_paths)
+            .filter(|p| **p != q.path && family(file_language(p)) == "javascript")
             .collect::<Vec<_>>();
-        paths.sort();
+        paths.sort_unstable();
+        paths.dedup();
+        let project = std::cell::LazyCell::new(|| Project::new(&q.root));
         for (i, path) in paths.into_iter().enumerate() {
-            let source = &open[path];
-            bytes += source.len();
-            if i >= MAX_FILES
-                || bytes > MAX_BYTES
-                || targets.len() >= MAX_TARGETS
-                || cancel.cancelled()
-            {
+            if i >= MAX_FILES || targets.len() >= MAX_TARGETS || cancel.cancelled() {
                 incomplete = true;
                 break;
             }
-            let body = source.to_string();
-            if !body.contains(name) {
-                continue;
+            // A clean inactive tab may no longer have an editor. Read just
+            // that path in the worker, never replacing an in-memory draft.
+            match worktree_search::definitions::allows_draft(&q.root, path, cancel) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => {
+                    incomplete = true;
+                    continue;
+                }
             }
-            if !worktree_search::definitions::allows_draft(&q.root, path, cancel).unwrap_or(false) {
+            let source = open.get(path).or_else(|| q.drafts.get(path));
+            let body = match source {
+                Some(text) if text.len() <= MAX_SOURCE => text.to_string(),
+                None => match project
+                    .as_ref()
+                    .ok()
+                    .and_then(|p| p.read(path, cancel).ok())
+                {
+                    Some(Content::Text(text)) if text.len() <= MAX_SOURCE => text,
+                    _ => {
+                        incomplete = true;
+                        continue;
+                    }
+                },
+                _ => {
+                    incomplete = true;
+                    continue;
+                }
+            };
+            bytes += body.len();
+            if bytes > MAX_BYTES {
+                incomplete = true;
+                break;
+            }
+            if !body.contains(name) {
                 continue;
             }
             let Some(other) = parse(file_language(path), &body) else {

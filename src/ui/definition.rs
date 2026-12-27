@@ -1,4 +1,6 @@
 //! On-demand declaration navigation. The source request generation is shared with F4 and Back.
+mod hover;
+pub(super) use hover::Hover;
 mod source;
 #[cfg(all(test, feature = "desktop-tests"))]
 mod tests;
@@ -149,7 +151,16 @@ impl Review {
             return false;
         };
         let mut open = lookup::Drafts::default();
+        let mut tab_paths = Vec::new();
         if request.scope == Scope::Working {
+            // Inactive tabs release their clean editor and no longer appear
+            // in Documents. Only an exported declaration needs their text.
+            for tab in &self.file_tabs {
+                let tab = tab.read(cx);
+                if !tab.history && tab.root() == request.root && tab.path != request.path {
+                    tab_paths.push(tab.path.clone());
+                }
+            }
             for doc in self.documents.all() {
                 let doc = doc.read(cx);
                 if let Some(path) = doc.path_in(&request.root)
@@ -201,10 +212,10 @@ impl Review {
         self.source_task = cx.spawn_in(window, async move |this, wx| {
             let result = wx
                 .background_spawn(async move {
-                    if open.is_empty() {
+                    if open.is_empty() && tab_paths.is_empty() {
                         lookup::resolve(request, &token)
                     } else {
-                        lookup::resolve_open(request, &token, &open)
+                        lookup::resolve_open(request, &token, &open, &tab_paths)
                     }
                 })
                 .await;
@@ -344,6 +355,13 @@ impl Review {
             } else if origin.drafts.contains_key(&target.path) {
                 self.definition_notice(origin.anchor, "Declaration changed. Try again.", cx);
                 return;
+            }
+            // Opening a permanent tab normally replaces a preview. Keep the
+            // caller available for reverse navigation, without pinning its editor.
+            if let Some(index) = self.active_file_index()
+                && self.file_tabs[index].read(cx).preview
+            {
+                self.file_tabs[index].update(cx, |tab, _| tab.preview = false);
             }
             self.open_project_file_unrecorded(origin.root, target.path, false, w, cx);
             if let Some(tab) = self.active_file_index().and_then(|i| self.file_tabs.get(i)) {

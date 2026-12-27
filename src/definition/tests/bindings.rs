@@ -138,6 +138,41 @@ fn node_builtin_never_uses_a_mock_or_a_different_revision() {
 }
 
 #[test]
+fn inactive_tabs_use_current_text_and_never_expand_to_closed_or_ignored_files() {
+    let token = Cancel::default();
+    let req = || working("tabs", "export function render() {}", "render()");
+    let root = req().root;
+    let caller = PathBuf::from("src/app.test.ts");
+    let ignored = PathBuf::from("src/ignored.ts");
+    let body = "import { render } from './app';\nit('render', () => { render(); });";
+    for path in [&caller, &ignored, &PathBuf::from("src/closed.ts")] {
+        fs::write(root.join(path), body).unwrap();
+    }
+    fs::write(root.join(".gitignore"), "ignored.ts\n").unwrap();
+    let paths = [ignored, caller.clone(), caller.clone()];
+    let lookup = |open: &Drafts| resolve_open(req(), &token, open, &paths);
+    let result = lookup(&Drafts::default()).unwrap();
+    assert!(result.choose && result.usages && !result.incomplete);
+    assert_eq!(result.targets.len(), 1);
+    assert_eq!(result.targets[0].path, caller);
+    assert_eq!(result.targets[0].line, 1);
+    let open = Arc::new(HashMap::from([(
+        caller.clone(),
+        Rope::from_str("// removed"),
+    )]));
+    assert_eq!(lookup(&open).err(), Some(usages::EMPTY_OPEN));
+    fs::write(root.join(&caller), format!("\n{body}")).unwrap();
+    assert_eq!(lookup(&Drafts::default()).unwrap().targets[0].line, 2);
+    let mut revision = req();
+    revision.scope = Scope::Revision("a".repeat(40));
+    assert_eq!(
+        resolve_open(revision, &token, &Drafts::default(), &paths).err(),
+        Some(usages::EMPTY)
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reverse_calls_need_the_same_binding_and_keep_columns() {
     let token = Cancel::default();
     let req = working(
@@ -158,7 +193,7 @@ fn reverse_calls_need_the_same_binding_and_keep_columns() {
     ] {
         Arc::make_mut(&mut open).insert(path.into(), Rope::from_str(text));
     }
-    let result = resolve_open(req, &token, &open).unwrap();
+    let result = resolve_open(req, &token, &open, &[]).unwrap();
     assert!(result.usages && result.choose && result.open_files && !result.incomplete);
     let positions: Vec<_> = result
         .targets

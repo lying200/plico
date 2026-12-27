@@ -17064,3 +17064,82 @@ Plico Release 原生窗口在同样的独立桌面下用可解析的项目代码
 另见 `node25r5/tmp/{target0,back0}.png`，有类型声明时从第 37 行 Ctrl+点击，
 落在第 4573 行并成功返回。完整数据见 `artifacts/nav-latency/results.md`。
 冷启动文件缓存、跨屏、WSL 的端到端延迟及全仓用法未验证。
+
+**从导出声明回到测试调用**。沿用上述 Windows 1.1.20 NavReview@0b638174 的跨文件操作，
+见 `artifacts/nav-latency/rebased/{dtd-before,dtd,dtd-references,dtd-references-popup}.png`。
+从 external.xml 跳到 catalog.dtd 后，声明处的用法表仍有原文件的第 3、4 行。
+安装版未提供 TypeScript 语义导航，不能以 XML 的识别范围推断 TS 支持。核对 ce76b45
+的 GotoDeclarationOrUsageHandler2.kt 的 gotoDeclaration 和 showUsages 分流及
+ShowUsagesTable.java 的选中导航。Plico 的 src/ui/definition.rs 与 src/definition/usages.rs
+须在切换活动编辑器后仍能复查原文件中的对应调用。范围限于已打开的文件及本次跳转来源，
+按当前文本校验导入与调用，不能拿历史快照或其他项目的同名函数替代。
+
+**按住 Ctrl 时的编辑器反馈**。同一版本的 NavReview@bac5f52c，独立 Windows 桌面、150% DPI，
+见 `artifacts/nav-latency/rebased/long-{tail,hover,ctrl}.png`。第 480 行只有指针下的 item
+变蓝并带细下划线，两侧尖括号保持原色，光标未移动。上方另有标签提示，点击后定位到第 3 行。
+ce76b45 的 CtrlMouseHandler.kt 中 mouseMoved 与修饰键处理共同更新目标，
+highlightAndHint 对有效范围使用 HYPERLINK 层和手形指针，清理时同时移除。
+Plico 的 src/ui/definition/ 与 gpui-base 输入控件复用词法命中和链接绘制，悬停只查看
+当前编辑器，避免移动鼠标时产生磁盘检索。只标示可尝试导航的标识符，不追加完整 IDE 悬浮文档。
+
+追加实测同版本 NavReview@44028fd9（干净，独立本地裸库），见 `artifacts/nav-return/ref/`。
+before、active、idle 记录 external.xml 第 3 行 entry 的 Ctrl 悬停与松开；decl、decl-hover、
+decl-click-popup、selection-popup、returned 记录跨文件跳转、声明的蓝色细线与手形指针、
+用法表选回 external.xml 第 3 行。back-key 为 Ctrl+Alt+Left。ts-hover、ts-click、ts-key
+确认同名 TS 样本只有 TextMate 着色，无语义跳转；采用可导航 XML 实测作为交互依据。
+
+**欢迎页品牌区**。沿用上文的 Windows 1.1.20 临时 hyperframes 独立欢迎页，
+见 `artifacts/hyper-ui/reference/welcome.png` 与 welcome-physical.png。框架标题有小图标和
+Welcome to Rebased，左栏上方是较大图标和两行普通名称、小号灰色版本，下面为项目入口；
+焦点位于右栏。核对 ce76b45 的 openapi/wm/impl/welcomeScreen 下 TabbedWelcomeScreen.java
+的非焦点左栏页头和 WelcomeScreenComponentFactory.java 的 createSmallLogo，图标 28，
+与两行文字相距 10。按用户要求在 src/ui.rs 只保留左栏这组标识，标题栏左侧留给拖动，
+保留窗口系统名称及原来的设置入口，不增加欢迎语和额外菜单。
+
+**编辑器标签溢出**。Windows Rebased 1.1.20（262.10968.SNAPSHOT）英文深色、150% DPI，
+独立桌面、临时 NavReview main@5cafcf56，打开前干净，有本地 bare origin。见
+`artifacts/nav-return/tabs/` 的 project、test、definition、overflow、overflow2、overflow3。
+1130×855 窗口双击依次打开五个 applyVariableBindings 源文件，活动项随内容平移到右端可见区，
+Log 和较早标签向左移出，右侧操作位固定，焦点在正文。small、small-back、small-definition
+为 820×840 的窄窗及切换结果。list、list-popup 中下拉只列被遮挡的项目，Log 无关闭键，
+首行选中，左右组用分隔线分开。极窄时上游超宽项的末端会渐隐。
+同目录的 cancel、first-popup、chosen-log 验证 Esc 保留当前页、Enter 选首项回到 Log。
+last、close-hover、closed-last 中关闭末项后左邻完整露出。wide-popup-popup、pick-test-popup、
+picked-test 验证从列表选回早先文件，big 验证放宽后所有标签恢复且下拉消失。
+
+核对 detachhead/rebased ce76b45f93425c39f2a211f1174e6679c9ece0aa 的 platform 下
+platform-impl 的 EditorTabbedContainer.kt::createRowLayout 与 platform-api 的
+ui/tabs/impl/singleRow/ScrollableSingleRowLayout.java。recomputeToLayout 会限制偏移后
+按选择项和 More 可用宽度调整，过宽时从左端显示；JBTabsImpl.kt::showMorePopup、
+showListPopup 使用 isTabHidden 的 10 逻辑像素容差。EditorWindow.kt::computeIndexToSelect
+在默认配置下回到前一项，关闭非活动项则保留当前项。源码与安装包不保证逐行相同。
+Plico 的 src/ui/chrome.rs::git_toolbar 原先把标签和文件操作直接并排，需把混合标签放入
+独立横向视口，选择或布局改变时最小移动，保留操作区。窄屏下优先省略标题以保留关闭键，
+不照搬渐隐裁切。More 复用当前弹出菜单来选择隐藏标签，关闭沿用标签上的关闭键。
+暂未实现上游列表内直接关闭后保留索引的交互（to-close2-popup、closed-hidden2-popup、
+closed-retain）。滚轮手感、快捷键切换和分支比较标签在参考端未验证。
+
+**Plico 同场景核对**。Windows 独立桌面，中文深色，系统缩放 150%。以下路径相对
+`artifacts/nav-return/`。只使用独立配置和测试仓库，旧包基线是 4b0af42。
+
+- 欢迎页见 `welcome-old/welcome.png`、`native-welcome/welcome.png`。20 个最近项目时，
+  标题栏左侧留空，右侧保留设置及窗口按钮，左栏只显示一组图标、Plico 与版本号。
+- 在 hyperframes@ab2e93955 副本的 packages/core/src/runtime 中，打开
+  applyVariableBindings.test.ts 第 39 行，Ctrl 点击到实现第 175 行，再从声明找调用。
+  旧包见 `before/usage.png`，已打开但释放编辑器的测试标签未参与查找。
+  `slow1/{held,released,moved,decl,usages,returned,back2}.png` 显示鼠标静止按 Ctrl
+  或先按 Ctrl 再移入均只为标识符加蓝色下划线，松开清除。声明处返回 15 个调用，
+  选择第 161 行进入原测试文件，两次后退回到起点。预览来源跨文件跳转时转为普通标签；
+  只在查找调用时按需读回非活动标签，打开的草稿优先。跨文件用法限于已打开的
+  JS/TS 具名导入等已支持绑定，不推断全项目引用。
+- 复刻标签顺序时，将该副本的五个 runtime 文件放入独立仓库 fixture/hyperframes
+  （main@3e84f2e，本地 bare origin，干净）。2162×1350，应用缩放 110%，开启预览，
+  Ctrl+D 打开测试文件的仓库差异，依次打开测试和实现，单击 audioAutomationVolume.ts。
+  对照 `zoom-preview-before/mixed.png` 与 `zoom-preview-after/mixed.png`，旧包把斜体
+  标题截在窗口外，调整后标题、关闭键和重载按钮完整可见。缩到 1230×900 见同目录
+  narrow.png，左侧允许裁切非活动项。实际横向滚动手感留给手测。
+- 解压 Windows Release 本地测试包后，`native-tabs/` 的 list、cancel、closed、selected、
+  chosen、list3、log、restored 记录五个长标题下的隐藏项、Esc 取消、关闭末项、键盘选回
+  测试文件、左右分组、回到日志、重新放宽。菜单保留文件类型颜色，活动项和重载键不重叠。
+  `native-nav/{held,decl,first,returned}.png` 和 `native-light/{held,last,chosen,back2}.png`
+  验证深色鼠标选首项、浅色键盘选末项，分别到测试第 39、186 行，后退可回原处。

@@ -2240,11 +2240,6 @@ impl<M: InputModeKind> TextElement<M> {
             state.editor_style.highlight_styles.as_ref(),
         );
 
-        // hover definition style
-        if let Some(hover_style) = M::hover_definition_style(self.state.read(cx), cx) {
-            styles.push(hover_style);
-        }
-
         // Compose tree-sitter, semantic, application, then diagnostic styles.
         styles = gpui::combine_highlights(custom_styles, styles).collect();
         if !state.masked {
@@ -2256,6 +2251,16 @@ impl<M: InputModeKind> TextElement<M> {
             .unwrap_or_default();
         }
         styles = gpui::combine_highlights(diagnostic_styles, styles).collect();
+        // A hovered identifier may overlap several syntax runs. Give the
+        // link foreground and underline precedence on every intersecting run.
+        if let Some((range, link)) = M::hover_definition_style(self.state.read(cx), cx) {
+            styles = gpui::combine_highlights(styles, [(range.clone(), link)])
+                .map(|(run, style)| {
+                    let style = if range.contains(&run.start) { style.highlight(link) } else { style };
+                    (run, style)
+                })
+                .collect();
+        }
 
         // Some sources reach outside the flushed groups — a diagnostic
         // straddling the viewport edge, or any range inside a folded region —

@@ -194,6 +194,81 @@ fn ctrl_b_on_declaration_opens_calls_and_enter_visits_the_selected_call(
 }
 
 #[gpui::test]
+fn typescript_import_and_call_can_return_to_a_released_preview(cx: &mut gpui::TestAppContext) {
+    editor_case(cx, "ts-return", |cx, review, _| {
+        let root = review.read_with(cx, |s, _| s.repo.path.clone());
+        let caller = Path::new("runtime/applyVariableBindings.test.ts");
+        let module = Path::new("runtime/applyVariableBindings.ts");
+        fs::create_dir(root.join("runtime")).unwrap();
+        let mut lines = vec![""; 49];
+        lines[4] = "import { applyVariableBindings } from './applyVariableBindings';";
+        lines[31] = "describe('applyVariableBindings', () => {";
+        lines[38] = "    applyVariableBindings(document);";
+        lines[47] = "    applyVariableBindings(document);";
+        lines[48] = "});";
+        fs::write(root.join(caller), lines.join("\n")).unwrap();
+        fs::write(
+            root.join(module),
+            format!(
+                "{}export function applyVariableBindings(doc: Document, within?: Element): void {{}}",
+                "\n".repeat(174)
+            ),
+        )
+        .unwrap();
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+            cx.run_until_parked();
+        };
+        let check = |cx: &mut gpui::VisualTestContext, path: &Path, pos| {
+            settle(cx);
+            review.read_with(cx, |s, cx| {
+                let tab = s.file_tabs[s.active_file_index().unwrap()].read(cx);
+                assert_eq!(tab.path, path);
+                assert!(!tab.preview);
+                assert_eq!(
+                    tab.definition_editor().unwrap().read(cx).cursor_position(),
+                    pos
+                );
+            });
+        };
+        cx.update(|w, cx| {
+            review.update(cx, |s, cx| {
+                s.file_preview = true;
+                s.open_project_file(caller.to_owned(), true, w, cx);
+            })
+        });
+        settle(cx);
+        for position in [Position::new(4, 12), Position::new(38, 7)] {
+            cx.update(|w, cx| {
+                let s = review.read(cx);
+                let tab = s.file_tabs[s.active_file_index().unwrap()].read(cx);
+                assert_eq!(tab.path, caller);
+                let editor = tab.definition_editor().unwrap();
+                editor.update(cx, |e, cx| {
+                    e.set_cursor_position(position, w, cx);
+                    e.focus_handle(cx).focus(w, cx);
+                });
+            });
+            cx.simulate_keystrokes("ctrl-b");
+            check(cx, module, Position::new(174, 16));
+            review.read_with(cx, |s, _| assert!(s.documents.get(&root, caller).is_none()));
+            cx.simulate_keystrokes("ctrl-b");
+            settle(cx);
+            review.read_with(cx, |s, _| assert!(s.adjacent_menu.is_some()));
+            cx.simulate_keystrokes("down enter");
+            check(cx, caller, Position::new(47, 4));
+            cx.simulate_keystrokes("ctrl-alt-left");
+            check(cx, module, Position::new(174, 16));
+            cx.simulate_keystrokes("ctrl-alt-left");
+            check(cx, caller, position);
+        }
+    });
+}
+
+#[gpui::test]
 fn ctrl_click_after_a_distant_line_jump_hits_visible_text(cx: &mut gpui::TestAppContext) {
     use gpui::EntityInputHandler as _;
     editor_case(cx, "tail", |cx, _, editor| {
@@ -238,6 +313,34 @@ fn ctrl_click_after_a_distant_line_jump_hits_visible_text(cx: &mut gpui::TestApp
             control: true,
             ..Default::default()
         };
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        };
+        let check_link = |cx: &mut gpui::VisualTestContext, visible: bool| {
+            editor.read_with(cx, |state, _| {
+                let text = state.text().to_string();
+                assert_eq!(
+                    state.navigation_link().map(|range| &text[range.clone()]),
+                    visible.then_some("local")
+                );
+                assert_eq!(state.cursor_position(), Position::new(479, 0));
+            });
+        };
+        cx.simulate_mouse_move(hit, None, Default::default());
+        cx.simulate_modifiers_change(ctrl);
+        settle(cx);
+        check_link(cx, true);
+        cx.simulate_modifiers_change(Default::default());
+        settle(cx);
+        check_link(cx, false);
+        cx.simulate_mouse_move(hit, None, ctrl);
+        settle(cx);
+        check_link(cx, true);
+        cx.simulate_mouse_move(point(px(0.), hit.y), None, ctrl);
+        settle(cx);
+        check_link(cx, false);
         cx.simulate_mouse_down(hit, MouseButton::Left, ctrl);
         cx.simulate_mouse_up(hit, MouseButton::Left, ctrl);
         cx.run_until_parked();

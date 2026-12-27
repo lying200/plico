@@ -13,6 +13,25 @@ fn query(file: &str, text: &str, needle: &str) -> Request {
 }
 
 #[test]
+fn ctrl_hover_decorates_only_the_identifier_under_the_pointer() {
+    let source = "// helper\nconst text = 'helper';\n/* 注释 */ helper(text);";
+    let hover = HoverSyntax::new(Path::new("file.ts"), &Rope::from(source)).unwrap();
+    let start = source.rfind("helper").unwrap();
+    for i in start..start + 6 {
+        assert_eq!(hover.range(i), Some(start..start + 6));
+    }
+    for i in [
+        source.find("helper").unwrap(),
+        source.find("'helper").unwrap() + 2,
+        start - 1,
+        start + 6,
+        source.len(),
+    ] {
+        assert_eq!(hover.range(i), None);
+    }
+}
+
+#[test]
 fn functions_and_types_in_supported_grammars() {
     for (file, text) in [
         ("x.rs", "fn run(){ helper(); }\nfn helper() {}"),

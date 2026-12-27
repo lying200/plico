@@ -3,6 +3,96 @@
 use super::*;
 use crate::keymap::GitCommand;
 
+#[derive(Clone, Copy)]
+enum TabIcon {
+    File(&'static str),
+    Action(&'static str),
+}
+
+impl TabIcon {
+    fn menu_item(self, caption: String) -> PopupMenuItem {
+        PopupMenuItem::element(move |_, _| {
+            // Keep the file type's own colours, just as in the strip. Using a
+            // monochrome action mask would turn a TypeScript badge into a square.
+            let icon = match self {
+                Self::File(path) => img(path).size(px(16.)).flex_shrink_0().into_any_element(),
+                Self::Action(name) => jb_icon(name).flex_shrink_0().into_any_element(),
+            };
+            h_flex()
+                .min_w_0()
+                .gap(px(6.))
+                .child(icon)
+                .child(div().min_w_0().truncate().child(caption.clone()))
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct TabLayout {
+    active: Option<EntityId>,
+    tab: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
+    more: bool,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct TabStrip {
+    scroll: ScrollHandle,
+    layout: std::rc::Rc<std::cell::Cell<Option<TabLayout>>>,
+}
+
+const MORE_WIDTH: f32 = 24.;
+const TAB_GAP: f32 = 4.;
+
+impl TabStrip {
+    fn viewport(&self, active: Option<EntityId>, selected: usize) -> Stateful<Div> {
+        let strip = self.clone();
+        if self.layout.get().is_none_or(|old| old.active != active) {
+            self.scroll.scroll_to_item(selected);
+        }
+        h_flex()
+            .on_children_prepainted(move |_, window, _| {
+                let scroll = &strip.scroll;
+                let Some(tab) = scroll.bounds_for_item(selected) else {
+                    return;
+                };
+                let viewport = scroll.bounds();
+                let old = strip.layout.get();
+                // Count the space recovered by removing More, so it disappears as soon as
+                // the complete row fits without it.
+                let had_more = old.is_some_and(|layout| layout.more);
+                let reserved = if had_more { MORE_WIDTH + TAB_GAP } else { 0. };
+                let more = scroll.max_offset().x > px(reserved);
+                let layout = TabLayout {
+                    active,
+                    tab,
+                    viewport,
+                    more,
+                };
+                if old == Some(layout) {
+                    return;
+                }
+                strip.layout.set(Some(layout));
+                // GPUI reveals an item against the previous viewport. A resize or a change
+                // in trailing actions may have changed the available width in this frame.
+                let x = scroll.offset().x;
+                let clipped =
+                    tab.left() + x < viewport.left() || tab.right() + x > viewport.right();
+                if clipped || had_more != more {
+                    scroll.scroll_to_item(selected);
+                    window.request_animation_frame();
+                }
+            })
+            .id("editor-tab-strip")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap(px(TAB_GAP))
+            .overflow_x_scroll()
+            .track_scroll(&self.scroll)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MainMenuSection {
     Navigate,
@@ -627,17 +717,37 @@ impl Review {
             }))
             .into_any_element()
     }
+    fn select_log_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings(cx);
+        self.leave_diff_tab(cx);
+        self.focus.focus(window, cx);
+        if self.local {
+            self.local = false;
+            self.refresh(false, cx);
+        }
+    }
+
     pub(super) fn git_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let log_menu_owner = cx.entity().downgrade();
-        h_flex()
-            .h(tab_strip_height(cx))
-            .flex_shrink_0()
-            .px(px(6.))
-            .gap(px(4.))
-            .bg(rgb(crate::ui_theme::palette(cx).panel))
-            .rounded_t(px(10.))
-            .border_b_1()
-            .border_color(rgb(crate::ui_theme::palette(cx).border))
+        let active = self.editor_tabs.active();
+        let selected = self
+            .editor_tabs
+            .order()
+            .iter()
+            .position(|id| Some(*id) == active)
+            .map_or(0, |index| index + 1);
+        let more = self
+            .tab_strip
+            .layout
+            .get()
+            .is_some_and(|layout| layout.more);
+        let mut entries = Vec::new();
+        if more {
+            entries.push((None, t("Log").to_owned(), TabIcon::Action("vcs_dark.svg")));
+        }
+        let tabs = self
+            .tab_strip
+            .viewport(active, selected)
             .child(
                 islands_tab(
                     "log-tab",
@@ -649,15 +759,7 @@ impl Review {
                 )
                 .child(jb_icon("vcs_dark.svg"))
                 .child(t("Log"))
-                .on_click(cx.listener(|s, _, w, cx| {
-                    s.close_settings(cx);
-                    s.leave_diff_tab(cx);
-                    s.focus.focus(w, cx);
-                    if s.local {
-                        s.local = false;
-                        s.refresh(false, cx);
-                    }
-                }))
+                .on_click(cx.listener(|s, _, w, cx| s.select_log_tab(w, cx)))
                 .context_menu(move |menu, _, cx| {
                     log_menu_owner
                         .update(cx, |s, cx| s.editor_tab_menu(menu, None, cx))
@@ -693,12 +795,21 @@ impl Review {
                     } else {
                         name
                     };
+                    if more {
+                        entries.push((
+                            Some(tab_id),
+                            name.clone(),
+                            TabIcon::File(file_icon(&file.path, cx)),
+                        ));
+                    }
                     Some(
                         islands_tab(
                             ("file-tab", index),
                             self.active_file_index() == Some(index),
                             cx,
                         )
+                        .min_w_0()
+                        .max_w_full()
                         .child(
                             img(file_icon(&tab.read(cx).path, cx))
                                 .size(px(16.))
@@ -706,6 +817,7 @@ impl Review {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .max_w(px(200.))
                                 .truncate()
                                 .id(("file-tab-name", index))
@@ -736,6 +848,7 @@ impl Review {
                         }))
                         .child(
                             Button::new(("close-file", index))
+                                .flex_shrink_0()
                                 .ghost()
                                 .small()
                                 .w(px(16.))
@@ -766,14 +879,23 @@ impl Review {
                     let caption = tab.read(cx).caption();
                     let menu_owner = cx.entity().downgrade();
                     let tab_id = tab.entity_id();
+                    if more {
+                        entries.push((
+                            Some(tab_id),
+                            caption.clone(),
+                            TabIcon::Action("diff_dark.svg"),
+                        ));
+                    }
                     Some(
                         islands_tab(
                             ("diff-tab", index),
                             self.active_diff_index() == Some(index),
                             cx,
                         )
-                        .child(jb_icon("diff_dark.svg"))
-                        .child(div().max_w(px(280.)).truncate().child(caption))
+                        .min_w_0()
+                        .max_w_full()
+                        .child(jb_icon("diff_dark.svg").flex_shrink_0())
+                        .child(div().min_w_0().max_w(px(280.)).truncate().child(caption))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             if s.editor_tabs.active() != Some(tab_id) {
                                 let from = s.review_place(cx);
@@ -785,6 +907,7 @@ impl Review {
                         }))
                         .child(
                             Button::new(("close-diff", index))
+                                .flex_shrink_0()
                                 .ghost()
                                 .small()
                                 .w(px(16.))
@@ -829,19 +952,29 @@ impl Review {
                             .trim_start_matches("refs/heads/")
                             .trim_start_matches("refs/remotes/")
                     );
+                    if more {
+                        entries.push((
+                            Some(tab_id),
+                            caption.clone(),
+                            TabIcon::Action("vcs_dark.svg"),
+                        ));
+                    }
                     Some(
                         islands_tab(
                             ("branch-compare-tab", index),
                             self.active_branch_compare_index() == Some(index),
                             cx,
                         )
-                        .child(jb_icon("vcs_dark.svg"))
-                        .child(div().max_w(px(280.)).truncate().child(caption))
+                        .min_w_0()
+                        .max_w_full()
+                        .child(jb_icon("vcs_dark.svg").flex_shrink_0())
+                        .child(div().min_w_0().max_w(px(280.)).truncate().child(caption))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.activate_editor_neighbor(Some(tab_id), w, cx)
                         }))
                         .child(
                             Button::new(("close-branch-compare", index))
+                                .flex_shrink_0()
                                 .ghost()
                                 .small()
                                 .w(px(16.))
@@ -862,12 +995,75 @@ impl Review {
                 } else {
                     None
                 }
-            }))
-            .child(div().flex_1())
+            }));
+        h_flex()
+            .h(tab_strip_height(cx))
+            .flex_shrink_0()
+            .min_w_0()
+            .px(px(6.))
+            .gap(px(TAB_GAP))
+            .bg(rgb(crate::ui_theme::palette(cx).panel))
+            .rounded_t(px(10.))
+            .border_b_1()
+            .border_color(rgb(crate::ui_theme::palette(cx).border))
+            .child(tabs)
+            .when(more, |bar| {
+                let owner = cx.entity().downgrade();
+                let scroll = self.tab_strip.scroll.clone();
+                bar.child(
+                    Button::new("editor-tabs-more")
+                        .ghost()
+                        .small()
+                        .w(px(MORE_WIDTH))
+                        .flex_shrink_0()
+                        .icon(jb_icon("chevronDown_dark.svg"))
+                        .dropdown_menu(move |menu, _, _| {
+                            let mut menu = menu.scrollable(true).max_h(px(320.)).max_w(px(440.));
+                            let mut left_group = false;
+                            let viewport = scroll.bounds();
+                            let x = scroll.offset().x;
+                            for (index, (id, caption, icon)) in entries.iter().enumerate() {
+                                let Some(tab) = scroll.bounds_for_item(index) else {
+                                    continue;
+                                };
+                                let left = tab.left() + x < viewport.left() - px(10.);
+                                if !left && tab.right() + x <= viewport.right() + px(10.) {
+                                    continue;
+                                }
+                                if left_group && !left {
+                                    menu = menu.separator();
+                                }
+                                left_group = left;
+                                let owner = owner.clone();
+                                let id = *id;
+                                menu = menu.item(icon.menu_item(caption.clone()).on_click(
+                                    move |_, w, cx| {
+                                        let _ = owner.update(cx, |s, cx| {
+                                            s.cancel_project_preview(cx);
+                                            if let Some(id) = id {
+                                                if !s.editor_tabs.order().contains(&id) {
+                                                    return;
+                                                }
+                                                let from = s.review_place(cx);
+                                                s.activate_editor_neighbor(Some(id), w, cx);
+                                                s.record_review_navigation(from, cx);
+                                            } else {
+                                                s.select_log_tab(w, cx);
+                                            }
+                                            cx.notify();
+                                        });
+                                    },
+                                ));
+                            }
+                            menu.select_first()
+                        }),
+                )
+            })
             .children(
                 self.active_file_index()
                     .and_then(|i| self.file_tabs.get(i))
-                    .and_then(|tab| tab.update(cx, |tab, cx| tab.file_toolbar(cx))),
+                    .and_then(|tab| tab.update(cx, |tab, cx| tab.file_toolbar(cx)))
+                    .map(|toolbar| h_flex().flex_shrink_0().child(toolbar)),
             )
     }
 }
@@ -916,6 +1112,73 @@ mod tests {
         let point = cx.update(|w, _| find(w, &[], &name.into()).unwrap().bounds().center());
         cx.simulate_click(point, Default::default());
         settle(cx);
+    }
+
+    #[gpui::test]
+    fn editor_tabs_reveal_selection_and_keep_close_button_before_file_tools(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (review, cx) = mount(cx);
+        cx.simulate_resize(size(px(760.), px(720.)));
+        cx.update(|_, cx| {
+            review.update(cx, |s, cx| {
+                for i in 0..5 {
+                    let name = format!("applyVariableBindings-{}-{i}.test.ts", "long".repeat(10));
+                    let tab =
+                        cx.new(|_| crate::project_view::FileTab::new(PathBuf::new(), name.into()));
+                    s.insert_editor_tab(tab.entity_id());
+                    s.editor_tabs.activate(tab.entity_id());
+                    s.file_tabs.push(tab);
+                }
+                cx.notify();
+            })
+        });
+        let check = |cx: &mut gpui::VisualTestContext, index: usize| {
+            // Allow the first layout to reserve More and the next one to reveal the tab.
+            settle(cx);
+            for _ in 0..2 {
+                cx.update(|w, cx| {
+                    w.simulate_next_frame(cx);
+                    w.draw(cx).clear(cx);
+                });
+            }
+            cx.update(|w, cx| {
+                let s = review.read(cx);
+                assert_eq!(s.active_file_index(), Some(index));
+                let scroll = &s.tab_strip.scroll;
+                let viewport = scroll.bounds();
+                let tab = scroll.bounds_for_item(index + 1).unwrap();
+                let x = scroll.offset().x;
+                assert!(tab.left() + x >= viewport.left() - px(1.));
+                assert!(tab.right() + x <= viewport.right() + px(1.));
+                let close = find(w, &[], &("close-file", index).into())
+                    .unwrap()
+                    .bounds();
+                let reload = find(w, &[], &"reload-file".into()).unwrap().bounds();
+                assert!(close.size.width >= px(16.));
+                assert!(close.left() >= viewport.left() && close.right() <= viewport.right());
+                assert!(viewport.right() <= reload.left());
+                close.center()
+            })
+        };
+        check(cx, 4);
+        click(cx, "editor-tabs-more");
+        cx.update(|w, _| assert!(find(w, &[], &"popup-menu".into()).is_some()));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.simulate_resize(size(px(310.), px(720.)));
+        let close = check(cx, 4);
+        cx.simulate_click(close, Default::default());
+        check(cx, 3);
+        click(cx, "editor-tabs-more");
+        cx.simulate_keystrokes("down enter");
+        check(cx, 0);
+        cx.simulate_resize(size(px(1900.), px(720.)));
+        check(cx, 0);
+        cx.update(|w, cx| {
+            assert_eq!(review.read(cx).tab_strip.scroll.offset().x, px(0.));
+            assert!(find(w, &[], &"editor-tabs-more".into()).is_none());
+        });
     }
 
     #[gpui::test]

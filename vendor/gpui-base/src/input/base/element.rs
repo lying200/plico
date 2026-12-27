@@ -2083,7 +2083,7 @@ impl<M: InputModeKind> TextElement<M> {
                 let line_runs =
                     align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
                 let shaped_line = crate::input::display_map::InputLine::with_tabs(
-                    sub_line, font_size, &line_runs, state.mode.tab_size().tab_size, window.text_system());
+                    sub_line, font_size, &line_runs, state.display_tab_width(), window.text_system());
 
                 line_has_background |= has_background(&line_runs);
                 wrapped_lines.push(shaped_line);
@@ -2529,7 +2529,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
         };
 
         self.state.update(cx, |state, cx| {
-            state.display_map.set_tab_size(state.mode.tab_size().tab_size, cx);
+            state.display_map.set_tab_size(state.display_tab_width(), cx);
             state.display_map.set_font(font, text_size, cx);
             state.display_map.ensure_text_prepared(&state.text, cx);
         });
@@ -2762,7 +2762,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                                 underline: None,
                                 strikethrough: None,
                             }],
-                            state.mode.tab_size().tab_size, window.text_system(),
+                            state.display_tab_width(), window.text_system(),
                         )
                         .width
                 }

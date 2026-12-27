@@ -37,7 +37,10 @@ pub struct DiffTab {
     pub documents: crate::editing::Documents,
     editable: Option<Entity<crate::editable_diff::EditableDiff>>,
     retained_document: Option<Entity<crate::editing::Editing>>,
-    pending_editable: Option<plico::working_copy::Contents>,
+    pending_editable: Option<(
+        plico::working_copy::Contents,
+        crate::editing::indentation::Rules,
+    )>,
     pub source_callback: Option<SourceCallback>,
     modal_shortcuts: Option<&'static str>,
     embedded: bool,
@@ -442,7 +445,11 @@ impl DiffTab {
                             Some((&path, after)),
                         )
                         .map_err(str::to_owned)?;
-                        return Ok((vec![file], true, Some(contents)));
+                        let rules = crate::editing::indentation::Rules::read(
+                            &target.identity().repository,
+                            target.source_path(),
+                        );
+                        return Ok((vec![file], true, Some((contents, rules))));
                     }
                     let source_available = std::fs::symlink_metadata(
                         target.identity().repository.join(target.source_path()),
@@ -763,11 +770,12 @@ impl DiffTab {
 }
 impl Render for DiffTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(contents) = self.pending_editable.take() {
+        if let Some((contents, rules)) = self.pending_editable.take() {
             let editable = cx.new(|cx| {
                 crate::editable_diff::EditableDiff::new(
                     &self.target,
                     contents,
+                    rules,
                     self.documents.clone(),
                     window,
                     cx,
@@ -1556,7 +1564,7 @@ mod editable_navigation_tests {
             tab.read_with(cx, |s, cx| {
                 assert!(!s.loading);
                 assert!(s.error.is_none(), "{:?}", s.error);
-                let contents = s
+                let (contents, _) = s
                     .pending_editable
                     .as_ref()
                     .expect("editable working comparison");
@@ -1796,10 +1804,17 @@ mod editable_navigation_tests {
                                     cx,
                                 )
                             });
-                            s.pending_editable = working.then(|| plico::working_copy::Contents {
-                                original: "old\n".into(),
-                                working: plico::file_document::Document::new(b"new\n".to_vec())
-                                    .unwrap(),
+                            s.pending_editable = working.then(|| {
+                                (
+                                    plico::working_copy::Contents {
+                                        original: "old\n".into(),
+                                        working: plico::file_document::Document::new(
+                                            b"new\n".to_vec(),
+                                        )
+                                        .unwrap(),
+                                    },
+                                    Default::default(),
+                                )
                             });
                             s.loading = false;
                             cx.notify();

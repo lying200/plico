@@ -8,9 +8,10 @@ description = "A lightweight Git review desktop"
 [features]
 default = ["desktop"]
 desktop-tests = ["desktop", "dep:gpui-component"]
-desktop = ["dep:gpui-kit", "dep:gpui-pre-windows", "dep:tree-sitter"]
+desktop = ["dep:ec4rs", "dep:gpui-kit", "dep:gpui-pre-windows", "dep:tree-sitter"]
 
 [dependencies]
+ec4rs = { version = "=1.2.0", optional = true }
 tree-sitter = { version = "=0.26.13", optional = true }
 ignore = "=0.4.33"
 regex = "=1.13.1"

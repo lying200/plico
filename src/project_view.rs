@@ -890,7 +890,7 @@ pub struct FileTab {
     markdown_mode: crate::markdown_preview::Mode,
     markdown_subscription: Option<Subscription>,
     markdown_split: Option<Entity<gpui_kit::component::resizable::ResizableState>>,
-    pending: Option<Vec<u8>>,
+    pending: Option<(Vec<u8>, crate::editing::indentation::Rules)>,
     pub documents: crate::editing::Documents,
     editing: Option<Entity<crate::editing::Editing>>,
     editing_subscriptions: Vec<Subscription>,
@@ -1342,7 +1342,14 @@ impl FileTab {
         let generation = self.generation;
         self.task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { Project::new(root)?.read_bytes(&path, &token) })
+                .background_spawn(async move {
+                    Project::new(&root)?.read_bytes(&path, &token).map(|bytes| {
+                        (
+                            bytes,
+                            crate::editing::indentation::Rules::read(&root, &path),
+                        )
+                    })
+                })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 if generation != s.generation {
@@ -1363,7 +1370,7 @@ impl FileTab {
 }
 impl Render for FileTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(bytes) = self.pending.take() {
+        if let Some((bytes, rules)) = self.pending.take() {
             match plico::file_document::Document::new(bytes) {
                 Err(error) => {
                     self.status = match error {
@@ -1382,11 +1389,10 @@ impl Render for FileTab {
                         document,
                         |text, cx| {
                             cx.new(|cx| {
+                                let indent = rules.resolve(text, language);
                                 let mut state = EditorState::new(window, cx)
-                                    .tab_size(gpui_kit::component::input::TabSize {
-                                        tab_size: 4,
-                                        hard_tabs: false,
-                                    })
+                                    .tab_size(indent.step)
+                                    .with_display_tab_width(indent.width)
                                     .default_value(text.to_owned())
                                     .line_number(true)
                                     .language(language);
@@ -1755,7 +1761,7 @@ mod source_navigation_tests {
             assert!(history.update(cx, |s, cx| s.file_toolbar(cx)).is_none());
             let tab = cx.new(|_| {
                 let mut file = FileTab::new(PathBuf::new(), path);
-                file.pending = Some(b"fn sample() {}\n".to_vec());
+                file.pending = Some((b"fn sample() {}\n".to_vec(), Default::default()));
                 file
             });
             source = Some(tab.clone());
@@ -1943,7 +1949,7 @@ mod source_navigation_tests {
         });
         cx.update(|_, cx| {
             tab.update(cx, |tab, cx| {
-                tab.pending = Some("first\nsecond\nselected\nlast\n".into());
+                tab.pending = Some(("first\nsecond\nselected\nlast\n".into(), Default::default()));
                 cx.notify();
             })
         });

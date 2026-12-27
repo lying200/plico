@@ -37,10 +37,8 @@ impl UnifiedEditing {
         }));
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
-                .tab_size(gpui_kit::component::input::TabSize {
-                    tab_size: 4,
-                    hard_tabs: false,
-                })
+                .tab_size(source.read(cx).indentation())
+                .with_display_tab_width(source.read(cx).display_tab_width())
                 .default_value(mapping.borrow().projection.text().to_owned())
                 .language(language.to_owned())
                 .line_number(false);

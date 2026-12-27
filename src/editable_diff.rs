@@ -97,6 +97,7 @@ impl EditableDiff {
     pub fn new(
         target: &Target,
         contents: Contents,
+        rules: crate::editing::indentation::Rules,
         documents: Documents,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -110,6 +111,7 @@ impl EditableDiff {
         });
         let document_path = target.source_path();
         let language = crate::project_view::file_language(document_path);
+        let indent = rules.resolve(contents.working.text(), language);
         let comparison_baseline: Arc<str> = contents.original.into();
         let baseline: Arc<str> = if comparison_baseline.contains('\r') {
             comparison_baseline
@@ -121,10 +123,8 @@ impl EditableDiff {
         };
         let original = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
-                .tab_size(gpui_kit::component::input::TabSize {
-                    tab_size: 4,
-                    hard_tabs: false,
-                })
+                .tab_size(indent.step)
+                .with_display_tab_width(indent.width)
                 .default_value(baseline.to_string())
                 .line_number(false)
                 .language(language);
@@ -138,10 +138,8 @@ impl EditableDiff {
             |text, cx| {
                 cx.new(|cx| {
                     EditorState::new(window, cx)
-                        .tab_size(gpui_kit::component::input::TabSize {
-                            tab_size: 4,
-                            hard_tabs: false,
-                        })
+                        .tab_size(indent.step)
+                        .with_display_tab_width(indent.width)
                         .default_value(text.to_owned())
                         .line_number(true)
                         .language(language)
@@ -1457,8 +1455,16 @@ mod lifecycle_tests {
                 original: old.into(),
                 working: plico::file_document::Document::new(new.as_bytes().to_vec()).unwrap(),
             };
-            let view =
-                cx.new(|cx| EditableDiff::new(&target, contents, Documents::default(), window, cx));
+            let view = cx.new(|cx| {
+                EditableDiff::new(
+                    &target,
+                    contents,
+                    Default::default(),
+                    Documents::default(),
+                    window,
+                    cx,
+                )
+            });
             for diff in [&history, &view] {
                 let diff = diff.read(cx);
                 for editor in [&diff.original, &diff.modified] {
@@ -1563,8 +1569,16 @@ mod lifecycle_tests {
                 original: "old\n".into(),
                 working: plico::file_document::Document::new(b"my draft\n".to_vec()).unwrap(),
             };
-            let view =
-                cx.new(|cx| EditableDiff::new(&target, contents, Documents::default(), window, cx));
+            let view = cx.new(|cx| {
+                EditableDiff::new(
+                    &target,
+                    contents,
+                    Default::default(),
+                    Documents::default(),
+                    window,
+                    cx,
+                )
+            });
             diff = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -1876,7 +1890,14 @@ mod lifecycle_tests {
                     working: plico::file_document::Document::new(b"same\n".to_vec()).unwrap(),
                 };
                 views.push(cx.new(|cx| {
-                    EditableDiff::new(&target, contents, Documents::default(), window, cx)
+                    EditableDiff::new(
+                        &target,
+                        contents,
+                        Default::default(),
+                        Documents::default(),
+                        window,
+                        cx,
+                    )
                 }));
             }
             Root::new(views[0].clone(), window, cx)
@@ -1927,8 +1948,16 @@ mod lifecycle_tests {
                 working: plico::file_document::Document::new(b"new\nkeep\nright\n".to_vec())
                     .unwrap(),
             };
-            let view =
-                cx.new(|cx| EditableDiff::new(&target, contents, Documents::default(), window, cx));
+            let view = cx.new(|cx| {
+                EditableDiff::new(
+                    &target,
+                    contents,
+                    Default::default(),
+                    Documents::default(),
+                    window,
+                    cx,
+                )
+            });
             diff = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -1994,8 +2023,16 @@ mod lifecycle_tests {
                 working: plico::file_document::Document::new(b"new\nkeep\nlocal\n".to_vec())
                     .unwrap(),
             };
-            let view =
-                cx.new(|cx| EditableDiff::new(&target, contents, Documents::default(), window, cx));
+            let view = cx.new(|cx| {
+                EditableDiff::new(
+                    &target,
+                    contents,
+                    Default::default(),
+                    Documents::default(),
+                    window,
+                    cx,
+                )
+            });
             diff = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -2071,8 +2108,16 @@ mod lifecycle_tests {
                 working: plico::file_document::Document::new(b"new\nkeep\nlocal\n".to_vec())
                     .unwrap(),
             };
-            let view =
-                cx.new(|cx| EditableDiff::new(&target, contents, Documents::default(), window, cx));
+            let view = cx.new(|cx| {
+                EditableDiff::new(
+                    &target,
+                    contents,
+                    Default::default(),
+                    Documents::default(),
+                    window,
+                    cx,
+                )
+            });
             diff = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -2185,8 +2230,16 @@ mod lifecycle_tests {
                 working: plico::file_document::Document::new(b"one\ntwo\nthree\nfour".to_vec())
                     .unwrap(),
             };
-            let view =
-                cx.new(|cx| EditableDiff::new(&target, contents, Documents::default(), window, cx));
+            let view = cx.new(|cx| {
+                EditableDiff::new(
+                    &target,
+                    contents,
+                    Default::default(),
+                    Documents::default(),
+                    window,
+                    cx,
+                )
+            });
             let source = view.read(cx).modified.clone();
             editor = Some(source.clone());
             diff = Some(view);

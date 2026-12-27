@@ -38,9 +38,10 @@ impl TabSize {
     /// Count the indent size of the line in spaces.
     pub fn indent_count(&self, line: &RopeSlice) -> usize {
         let mut count = 0;
+        let width = self.tab_size.max(1);
         for ch in line.chars() {
             match ch {
-                '\t' => count += self.tab_size,
+                '\t' => count += width - count % width,
                 ' ' => count += 1,
                 _ => break,
             }
@@ -77,6 +78,17 @@ impl LayoutMode {
             LayoutMode::CodeEditor { tab, .. } => *tab,
             _ => TabSize::default(),
         }
+    }
+}
+
+impl<M: InputModeKind> InputBaseState<M> {
+    /// A document may use different widths for a level of spaces and a literal tab.
+    pub fn display_tab_width(&self) -> usize {
+        self.display_tab_width.unwrap_or_else(|| self.mode.tab_size().tab_size)
+    }
+
+    pub fn indentation(&self) -> TabSize {
+        self.mode.tab_size()
     }
 }
 
@@ -117,6 +129,7 @@ impl<M: InputModeKind> TextElement<M> {
             self.measure_indent_width(text_style, state.mode.tab_size().tab_size, window);
 
         let tab_size = state.mode.tab_size();
+        let display_tab = TabSize { tab_size: state.display_tab_width(), ..tab_size };
         let line_height = last_layout.line_height;
         let mut builder = PathBuilder::stroke(px(1.));
         let mut offset_y = last_layout.visible_top;
@@ -130,7 +143,7 @@ impl<M: InputModeKind> TextElement<M> {
             let line = state.text.slice_line(buffer_line);
             let mut current_indents = vec![];
             if line.len() > 0 {
-                let indent_count = tab_size.indent_count(&line);
+                let indent_count = display_tab.indent_count(&line);
                 for offset in (0..indent_count).step_by(tab_size.tab_size) {
                     let x = if indent_count > 0 {
                         indent_width * offset as f32 / tab_size.tab_size as f32
@@ -482,14 +495,24 @@ mod tests {
         assert_eq!(tab.indent_count(&RopeSlice::from("  abc")), 2);
         assert_eq!(tab.indent_count(&RopeSlice::from("    abc")), 4);
         assert_eq!(tab.indent_count(&RopeSlice::from("\tabc")), 4);
-        assert_eq!(tab.indent_count(&RopeSlice::from("  \tabc")), 6);
-        assert_eq!(tab.indent_count(&RopeSlice::from(" \t abc  ")), 6);
+        assert_eq!(tab.indent_count(&RopeSlice::from("  \tabc")), 4);
+        assert_eq!(tab.indent_count(&RopeSlice::from(" \t abc  ")), 5);
         assert_eq!(tab.indent_count(&RopeSlice::from("abc")), 0);
     }
 }
 
 /// Tab size only means something where there is more than one line to indent.
 impl<M: crate::input::MultiLineMode> InputBaseState<M> {
+    pub fn with_display_tab_width(mut self, columns: usize) -> Self {
+        self.display_tab_width = Some(columns.max(1));
+        self
+    }
+
+    pub fn set_display_tab_width(&mut self, columns: usize, cx: &mut Context<Self>) {
+        self.display_tab_width = Some(columns.max(1));
+        cx.notify();
+    }
+
     /// Set the tab size for the input.
     #[doc(hidden)]
     pub fn tab_size(mut self, tab: TabSize) -> Self {

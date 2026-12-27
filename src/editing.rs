@@ -1,6 +1,7 @@
 //! Shared working-tree documents. Source tabs and local diffs use the same
 //! editor entity, save queue and disk baseline for a repository root and relative path.
 mod external;
+pub(crate) mod indentation;
 
 use gpui_kit::component::input::{EditorState, InputEvent, RopeExt as _};
 use gpui_kit::*;
@@ -99,6 +100,7 @@ impl Documents {
             s.idle = Task::ready(());
             s.external = Default::default();
             s.path = new.to_owned();
+            s.reload_indentation(cx);
             cx.notify();
         });
     }
@@ -198,11 +200,34 @@ pub struct Editing {
     writing: Task<()>,
     reloading: bool,
     reading: Task<()>,
+    indentation_task: Task<()>,
     external: external::Observation,
 }
 impl EventEmitter<Saved> for Editing {}
 impl EventEmitter<Reloaded> for Editing {}
 impl Editing {
+    // A move can cross a configuration boundary. Keep the live buffer and
+    // undo history, and discard the previous lookup on a second rename.
+    fn reload_indentation(&mut self, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let path = self.path.clone();
+        self.indentation_task = cx.spawn(async move |this, cx| {
+            let rules = cx
+                .background_spawn(async move { indentation::Rules::read(&root, &path) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                let indent = rules.resolve(
+                    s.document.text(),
+                    crate::project_view::file_language(&s.path),
+                );
+                s.editor.update(cx, |editor, cx| {
+                    editor.set_tab_size(indent.step, cx);
+                    editor.set_display_tab_width(indent.width, cx);
+                });
+            });
+        });
+    }
+
     pub(crate) fn path_in(&self, root: &Path) -> Option<&Path> {
         (self.root == root).then_some(&self.path)
     }
@@ -263,6 +288,7 @@ impl Editing {
             writing: Task::ready(()),
             reloading: false,
             reading: Task::ready(()),
+            indentation_task: Task::ready(()),
             external: Default::default(),
         }
     }

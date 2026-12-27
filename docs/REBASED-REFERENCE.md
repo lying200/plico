@@ -17251,3 +17251,64 @@ src/local_view/tree.rs 只把相对路径显示为系统分隔符，不改变 Gi
   project、reopen 验证两个工具窗独立宽度。浅色 1230×900 的
   `narrow-final/{list,checked,uncheck,grouped}.png` 保留完整文件名，路径按空间省略。
   保留 Plico 的 Stash 页签及现有工具集。未验收拖动分隔条、滚轮手感及像素级一致性。
+
+## 基础编辑操作实机对照
+
+Windows 原生 Rebased 1.1.20（262.10968.SNAPSHOT），独立桌面、隔离配置、深色，窗口 1400×1000。
+EditLab 临时仓库 main@591c9c7，初始干净，origin 为同目录独立 bare。见
+`artifacts/edit-basics/rebased/`，initial 为项目树，选文件后 Enter 打开中央页签，
+按键在编辑区触发，改动保持编辑焦点，无额外工具条，选中行蓝色、行号与插入点可见，右下角显示缩进。
+项目 .editorconfig 要求 TS 两空格、Java Tab 宽四，实测本安装包两者都显示 TextMate、4 spaces。
+java-boundary、java-enter 为 Main.java 方法的左花括号后 Enter 再输入 abc，沿用一个 Tab。
+ts0、ts-selection、ts-tab、ts-out 为 main.ts 第二行列 0 按 Shift+↓ 至第三行列 0，
+Tab 只给第二行增加四空格，选区仍在，Shift+Tab 还原，第三行内容和缩进均未改变。
+end、home1、home2 为第二行行末连续两次 Home，列 8 → 首字母列 2 → 列 0。
+backspace 在第二行两个空格后退格，因上行代码在列 0，本例会合并到上行尾部。
+参考端未证实按项目规则解析 TS 或 Java。Plico 采用项目配置、保留既有语法缩进，不照搬 TextMate 的限制。
+
+同目录 ts-tab-from1、ts-tab-to4、ts-tab-to8、ts-back8 从前导空格中列 1 连按 Tab 两次，
+分别补到第 4、8 列，Backspace 回到第 4 列，去掉了光标后的一个多余前导空格。
+ts-bar、ts-duplicate、ts-move-down、ts-move-up 在当前行末 Ctrl+D 向下复制整行，光标跟随副本，
+Alt+Shift+↓/↑ 将当前行与相邻行互换，光标保持列号。ts-word、ts-word-duplicate 选中 bar 后 Ctrl+D，
+原地变为 barbar，选中新副本。ts-comment、ts-comment-next 无选区连续按 Ctrl+/，
+列 0 插入双斜线加空格，原缩进不丢，光标移动到下一行。ts-comment-selected、ts-uncomment
+从两行开头选至下一行列 0 再按 Ctrl+/，移除两行注释，仍然选中这两行。
+
+同目录 py0、py-colon、py-enter 为 tool.py 在 4 空格 if True: 后 Enter，abc 位于 8 空格处，
+py-comment 中 Ctrl+/ 将井号和空格放列 0，光标移至下一行。ts-pair、ts-pair-split 和 css-pair、
+css-pair-split 在同一行 {} 中间 Enter，右括号分别移到下一行列 4、列 0，未产生中间空行。
+json0、json-enter、json-tab 在 JSON 左花括号后 Enter 停在新行列 0，Tab 补到 4。
+这些结果仅代表本机安装包，Plico 对已有配对换行与语言缩进保留自己的语法能力。
+
+同版本、同样本重新初始化独立 EditLab（main@2aa0445，干净、本地 bare），同目录 paste-initial、
+paste-start 从项目树打开 main.ts。用原生 `PasteHandler.execute` 在获焦编辑器提供临时纯文本
+Transferable，未接触用户系统剪贴板。paste-anchor、paste-ts 在两空格处粘贴三行 0/2/0 空格，
+结果 2/4/2。paste-anchor2、paste-leading 在列 0 粘贴 4/6/4，结果不变。
+paste-anchor3、paste-relative 在列 2 粘贴 4/6/4，结果 6/8/6，未先去掉公共缩进。
+光标到末行右花括号后。paste-selection、paste-single 用 call 替换 foo，保留缩进和括号。
+核对 ce76b45 的 `platform/lang-impl/src/com/intellij/codeInsight/editorActions/PasteHandler.java`，
+按选区起点或光标列确定缩进锚点，缺少语言格式器时可按块处理。此组未测系统 Ctrl+V 取值、富文本或多光标。
+
+第二份样本 java-eol、java-shome1、java-shome2 从行末连按 Shift+Home，锚点不动，
+选至首字列 4 再扩至列 0。java-range、java-move-up、java-move-down、java-comment、java-restore
+选中两行调用至右花括号前列 0，移动、注释与恢复保持两行选区。java-bound-top 第一行向上移动无效，
+java-code、java-back 在两个 Tab 后退格回到一个 Tab。json-comment 实测 TextMate 会向
+sample.json 加双斜线，严格 JSON 不支持这种注释。
+
+**缩进依据与映射**。对照 Rebased ce76b45 的
+`plugins/editorconfig/backend/src/configmanagement/EditorConfigIndentOptionsProvider.kt`，
+项目匹配项覆盖语言设置，indent_size=tab 取 tab_width。
+`platform/lang-impl` 的 DetectableIndentOptionsProvider 将选项关联到文档并在后台检测，
+`psi/codeStyle/autodetect/{IndentOptionsDetectorImpl,IndentOptionsAdjusterImpl}.java`
+跳过过短、过大文件，按制表符、空格占比与常用步长判断。Plico 在 src/editing/indentation.rs
+读取缩进相关配置，交给 project_view 和 diff_tab 已有的文件读取任务。保留工作文档的一份结果，
+editable_diff 与 unified_editing 共用，历史文本不写入。缺项仅抽样已有文本，不加载 PSI 或全篇格式化器。
+`platform/platform-impl` 的 TabAction 按当前列补齐，IndentSelectionAction 排除终点列为 0 的末行。
+
+Plico 在同一 EditLab 提交的副本上以独立桌面、深色、150% DPI、1300×900 验证。
+`artifacts/edit-basics/bench/first/` 的 project、java-boundary、java-enter、ts0、enter、
+python 可见项目、页签和插入位置。按 Ctrl+S 复读文件，Java 左花括号后 abc 前是两个 Tab，
+TypeScript 普通行后保留两空格，Python 的 if 后共八空格。未修改行保持原文。
+EditorConfig 用 ec4rs 1.2.0（Apache-2.0），只读取普通文件，最大 256 KiB，宽度 1–32。
+缺项时检查前 64 KiB 内最多 500 行，弱信号按语言默认。显式硬 Tab 每级插入一个制表符，
+按 tab_width 显示。设置在打开和文件移动时读取，未做外部配置热重载或新增状态栏控件。

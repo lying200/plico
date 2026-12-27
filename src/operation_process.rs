@@ -197,9 +197,9 @@ fn run_inner(
             if stopped.is_some() || write_failed.load(Ordering::Acquire) {
                 break tree.terminate().and_then(|()| tree.child.wait());
             }
-            match tree.child.try_wait() {
+            match tree.poll_exit(10) {
                 Ok(Some(status)) => break Ok(status),
-                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Ok(None) => continue,
                 Err(error) => break Err(error),
             }
         };
@@ -220,7 +220,7 @@ fn run_inner(
             })
             .and_then(Result::err);
         // AskPass dismissal can race with Git exiting after its empty answer.
-        // Preserve user cancellation even when try_wait observed that exit first.
+        // Preserve user cancellation even when the process poll observed that exit first.
         if cancel.cancelled() {
             stopped = Some(StopReason::Cancelled);
         }

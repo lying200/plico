@@ -5,7 +5,7 @@
 //! this primitive does not implement Git's cancellation or authentication policy.
 use std::{
     io,
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
 };
 
 pub struct ProcessTree {
@@ -33,6 +33,19 @@ impl ProcessTree {
                 terminated: false,
             })
         }
+    }
+    /// If the leader is still running, pause until the next cancellation check.
+    /// Report the status on the next poll so the owner checks cancellation,
+    /// deadlines and pipe failures first, even when exit woke us early.
+    pub(crate) fn poll_exit(&mut self, interval_ms: u32) -> io::Result<Option<ExitStatus>> {
+        let status = self.child.try_wait()?;
+        if status.is_none() {
+            #[cfg(windows)]
+            windows::wait_for_exit(&self.child, interval_ms)?;
+            #[cfg(not(windows))]
+            std::thread::sleep(std::time::Duration::from_millis(interval_ms.into()));
+        }
+        Ok(status)
     }
     pub fn terminate(&mut self) -> io::Result<()> {
         if self.terminated {
@@ -85,7 +98,7 @@ mod windows {
         process::CommandExt,
     };
     use windows_sys::Win32::{
-        Foundation::INVALID_HANDLE_VALUE,
+        Foundation::{INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::{
             Diagnostics::ProcessSnapshotting::*,
             JobObjects::{
@@ -95,10 +108,19 @@ mod windows {
             },
             Threading::{
                 CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, OpenThread, ResumeThread,
-                THREAD_SUSPEND_RESUME,
+                THREAD_SUSPEND_RESUME, WaitForSingleObject,
             },
         },
     };
+    pub(super) fn wait_for_exit(child: &Child, interval_ms: u32) -> io::Result<()> {
+        // Child owns the process handle throughout the wait. Descendants may
+        // still hold the pipes, so wait on the leader and leave job cleanup intact.
+        match unsafe { WaitForSingleObject(child.as_raw_handle(), interval_ms) } {
+            WAIT_OBJECT_0 | WAIT_TIMEOUT => Ok(()),
+            WAIT_FAILED => Err(io::Error::last_os_error()),
+            _ => Err(io::Error::other("Unexpected process wait result")),
+        }
+    }
     fn owned(handle: *mut core::ffi::c_void) -> io::Result<OwnedHandle> {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
@@ -203,5 +225,40 @@ mod windows {
             u32::MAX => Err(io::Error::last_os_error()),
             _ => Err(io::Error::other("Unexpected initial thread suspend count")),
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::process::Stdio;
+
+    #[test]
+    fn poll_exit_keeps_stdin_open_and_preserves_exit_code() {
+        const FIXTURE: &str = "PLICO_PROCESS_WAIT_FIXTURE";
+        if std::env::var_os(FIXTURE).is_some() {
+            io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
+            std::process::exit(7);
+        }
+        let mut tree = ProcessTree::spawn(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "process_tree::tests::poll_exit_keeps_stdin_open_and_preserves_exit_code",
+                ])
+                .env(FIXTURE, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null()),
+        )
+        .unwrap();
+        assert!(tree.poll_exit(5).unwrap().is_none());
+        drop(tree.child.stdin.take().unwrap());
+        // The child may already be gone or wake the first wait as it exits.
+        let status = tree
+            .poll_exit(5000)
+            .unwrap()
+            .or_else(|| tree.poll_exit(0).unwrap())
+            .expect("child did not exit after EOF");
+        assert_eq!(status.code(), Some(7));
     }
 }

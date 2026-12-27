@@ -1,6 +1,7 @@
 //! Log Cherry-pick. Rebased 4aec352 VcsCherryPickManager / CherryPickProcess.
 //! Uses upstream's Git-sequencer mode so Git retains the queue across restarts.
 mod recovery;
+mod selection;
 pub use recovery::Recovery;
 
 use crate::{
@@ -11,7 +12,7 @@ use crate::{
     operation_state::State,
     sequencer_operation::EmptyCommit,
 };
-use std::{collections::HashSet, ffi::OsStr, path::PathBuf};
+use std::{ffi::OsStr, path::PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct Prepared {
@@ -19,8 +20,9 @@ pub struct Prepared {
     pub targets: Vec<String>,
     head: String,
     branch: Option<String>,
-    directory: PathBuf,
-    add_source: bool,
+    pub(crate) directory: PathBuf,
+    // None selects the configured default policy. Some([]) disables the suffix.
+    protected_refs: Option<Vec<String>>,
 }
 impl Prepared {
     /// `protected_refs` contains full remote refs selected by the settings policy.
@@ -31,60 +33,34 @@ impl Prepared {
         protected_refs: &[String],
         token: &Cancel,
     ) -> Result<Self, String> {
-        if newest_first.is_empty() || newest_first.iter().any(|id| !is_oid(id)) {
-            return Err("Select commits to cherry-pick".into());
-        }
-        let mut seen = HashSet::new();
-        if newest_first.iter().any(|id| !seen.insert(id)) {
-            return Err("Duplicate cherry-pick commit".into());
-        }
-        let head =
-            crate::commit_operation::head(repo, token)?.ok_or("Cannot cherry-pick without HEAD")?;
-        let mut add_source = !protected_refs.is_empty();
-        for id in newest_first {
-            // Validate every target before writing anything; do not silently
-            // omit unavailable or merge commits from the selected sequence.
-            let metadata = repo.text(
-                &["show", "-s", "--no-show-signature", "--format=%P", id, "--"],
-                token,
-            )?;
-            if metadata.split_whitespace().count() > 1 {
-                return Err("Cherry-picking a merge commit requires a mainline parent".into());
-            }
-            if add_source {
-                let containing = repo.text(
-                    &[
-                        "for-each-ref",
-                        "--format=%(refname)",
-                        "--contains",
-                        id,
-                        "refs/remotes/",
-                    ],
-                    token,
-                )?;
-                add_source = containing
-                    .lines()
-                    .any(|r| protected_refs.iter().any(|p| p == r));
-            }
-        }
+        let mut prepared = Self::read_default(repo, newest_first, token)?;
+        prepared.protected_refs = Some(protected_refs.to_vec());
+        Ok(prepared)
+    }
+
+    pub fn read_default(
+        repo: &Repository,
+        newest_first: &[String],
+        token: &Cancel,
+    ) -> Result<Self, String> {
+        let (directory, head, branch, _) = repo.worktree_head(token)?;
+        selection::validate_targets(repo, newest_first, token)?;
         let prepared = Self {
             targets: newest_first.iter().rev().cloned().collect(),
             head,
-            branch: crate::squash_check::symbolic_head(repo, token)?,
-            directory: repo.editor_directory(token)?,
-            add_source,
+            branch,
+            directory,
+            protected_refs: None,
         };
         prepared.validate(repo, token)?;
         Ok(prepared)
     }
     pub(crate) fn validate(&self, repo: &Repository, token: &Cancel) -> Result<(), String> {
-        if repo.editor_directory(token)? != self.directory
-            || crate::commit_operation::head(repo, token)?.as_ref() != Some(&self.head)
-            || crate::squash_check::symbolic_head(repo, token)? != self.branch
-        {
+        let (directory, head, branch, _) = repo.worktree_head(token)?;
+        if directory != self.directory || head != self.head || branch != self.branch {
             return Err("Repository changed; review the cherry-pick again".into());
         }
-        let state = repo.operation_state(token)?;
+        let state = repo.operation_state_at(&directory, branch.is_none(), token)?;
         if state.in_progress() || !state.conflicts.is_empty() {
             return Err("Finish the current Git operation before cherry-picking".into());
         }
@@ -144,6 +120,9 @@ fn execute_locked(
     token: &Cancel,
     progress: &Progress,
 ) -> Result<Report, String> {
+    // Resolve publication against current remote tips under the same guard
+    // as the write, including when resuming work in another root.
+    let add_source = prepared.all_published(repo, token)?;
     prepared.validate(repo, token)?;
     if editor.is_empty() {
         return Err("Commit editor is unavailable".into());
@@ -154,26 +133,52 @@ fn execute_locked(
         .map_err(|e| e.to_string())?;
     let mut command = repo.operation_command();
     command.arg("cherry-pick");
-    if prepared.add_source {
+    if add_source {
         command.arg("-x");
     }
-    command.args(&prepared.targets).env("GIT_EDITOR", editor);
+    command.env("GIT_EDITOR", editor);
     if let Some(server) = &server {
         server.configure(&mut command);
     }
-    let command =
-        operation_process::run(&mut command, token, progress, None).map_err(|e| e.to_string());
+    // Keep one ordered sequencer queue, even when its full object IDs would
+    // overflow the Windows command line. No splitting or partial retries.
+    let command = if prepared.targets.len() > 128 {
+        command.arg("--stdin");
+        operation_process::run_with_input(
+            &mut command,
+            token,
+            progress,
+            None,
+            &selection::revisions(&prepared.targets),
+        )
+    } else {
+        command.args(&prepared.targets);
+        operation_process::run(&mut command, token, progress, None)
+    }
+    .map_err(|e| e.to_string());
     drop(server);
     let inspect = Cancel::default();
-    let state = repo.operation_state(&inspect);
-    let empty = EmptyCommit::read(repo, &inspect)?;
+    let (directory, head, branch, _) = repo.worktree_head(&inspect)?;
+    let state = repo.operation_state_at(&directory, branch.is_none(), &inspect);
+    let empty = match &state {
+        Ok(state) => EmptyCommit::read_for_state(repo, state, &inspect)?,
+        Err(_) => None,
+    };
     let status = classify(&command, &state, empty.is_some());
     // Never reapply an already-written prefix. Git normally rejects dirty
     // index/worktree before starting the sequence; otherwise use Continue.
-    let retry = (status == Status::LocalChanges && prepared.validate(repo, &inspect).is_ok())
-        .then(|| prepared.clone());
+    let retry = (status == Status::LocalChanges
+        && directory == prepared.directory
+        && head == prepared.head
+        && branch == prepared.branch
+        && state
+            .as_ref()
+            .is_ok_and(|s| !s.in_progress() && s.conflicts.is_empty()))
+    .then(|| prepared.clone());
     let recovery = if matches!(status, Status::Conflicts | Status::Empty) {
-        Recovery::capture(repo, &inspect).ok()
+        Recovery::at(directory, head, branch)
+            .and_then(|snapshot| snapshot.verify(repo, &inspect))
+            .ok()
     } else {
         None
     };

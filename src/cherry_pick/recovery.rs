@@ -16,21 +16,29 @@ pub struct Recovery {
 impl Recovery {
     pub(super) fn capture(repo: &Repository, token: &Cancel) -> Result<Self, String> {
         let snapshot = Self::read(repo, token)?;
-        if snapshot != Self::read(repo, token)? {
+        snapshot.verify(repo, token)
+    }
+    pub(super) fn verify(self, repo: &Repository, token: &Cancel) -> Result<Self, String> {
+        if self != Self::read(repo, token)? {
             return Err("Cherry-pick queue changed while reading recovery state".into());
         }
-        Ok(snapshot)
+        Ok(self)
     }
     fn read(repo: &Repository, token: &Cancel) -> Result<Self, String> {
         if token.cancelled() {
             return Err("Cancelled".into());
         }
-        if repo.operation_state(token)?.operation != Operation::CherryPick {
+        let (directory, head, branch, _) = repo.worktree_head(token)?;
+        Self::at(directory, head, branch)
+    }
+    pub(super) fn at(
+        directory: PathBuf,
+        head: String,
+        branch: Option<String>,
+    ) -> Result<Self, String> {
+        if Repository::operation_markers_at(&directory)?.0 != Operation::CherryPick {
             return Err("No original cherry-pick to continue".into());
         }
-        let directory = repo.editor_directory(token)?;
-        let head = crate::commit_operation::head(repo, token)?.ok_or("No HEAD for cherry-pick")?;
-        let branch = crate::squash_check::symbolic_head(repo, token)?;
         let mut markers = Vec::new();
         for name in [
             "CHERRY_PICK_HEAD",

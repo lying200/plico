@@ -284,6 +284,19 @@ impl Review {
                 .background_spawn({
                     let token = token.clone();
                     async move {
+                        if let Work::Selection(ids) = work {
+                            let plan = Plan::read(
+                                &ids,
+                                if kind == Operation::CherryPick {
+                                    Kind::CherryPick
+                                } else {
+                                    Kind::Revert
+                                },
+                                &token,
+                            )?;
+                            let directories = plan.editor_directories(&token)?;
+                            return Ok((Work::Prepared(plan), directories));
+                        }
                         let ids = work.selection();
                         let groups = plico::project_log::selection::group(&ids, 1000)?;
                         let directories = groups
@@ -292,18 +305,6 @@ impl Review {
                                 Repository::new(group.root.as_ref()).editor_directory(&token)
                             })
                             .collect::<Result<Vec<_>, _>>()?;
-                        let work = match work {
-                            Work::Selection(ids) => Work::Prepared(Plan::read(
-                                &ids,
-                                if kind == Operation::CherryPick {
-                                    Kind::CherryPick
-                                } else {
-                                    Kind::Revert
-                                },
-                                &token,
-                            )?),
-                            work => work,
-                        };
                         Ok::<_, String>((work, directories))
                     }
                 })

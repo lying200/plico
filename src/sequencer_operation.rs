@@ -33,12 +33,19 @@ pub struct EmptyCommit {
 impl EmptyCommit {
     pub fn read(repo: &Repository, token: &Cancel) -> Result<Option<Self>, String> {
         let state = repo.operation_state(token)?;
+        Self::read_for_state(repo, &state, token)
+    }
+    pub(crate) fn read_for_state(
+        repo: &Repository,
+        state: &State,
+        token: &Cancel,
+    ) -> Result<Option<Self>, String> {
         if state.operation != Operation::CherryPick || !state.conflicts.is_empty() {
             return Ok(None);
         }
         // A remaining sequencer todo without CHERRY_PICK_HEAD is not an empty
         // stopped commit: the user may already have committed it manually.
-        let directory = repo.editor_directory(token)?;
+        let (directory, head, _, _) = repo.worktree_head(token)?;
         if !directory
             .join("CHERRY_PICK_HEAD")
             .try_exists()
@@ -50,7 +57,6 @@ impl EmptyCommit {
             .text(&["rev-parse", "--verify", "CHERRY_PICK_HEAD"], token)?
             .trim()
             .to_owned();
-        let head = crate::commit_operation::head(repo, token)?.ok_or("No HEAD for cherry-pick")?;
         if !crate::git::is_oid(&picked) {
             return Err("Invalid cherry-pick identity".into());
         }
@@ -206,9 +212,14 @@ pub(crate) fn execute_locked(
             }
         }
     }
+    let empty = final_state.as_ref().ok().and_then(|state| {
+        EmptyCommit::read_for_state(repo, state, &Cancel::default())
+            .ok()
+            .flatten()
+    });
     Ok(ResultState {
         command: result,
         state: final_state,
-        empty: EmptyCommit::read(repo, &Cancel::default()).ok().flatten(),
+        empty,
     })
 }

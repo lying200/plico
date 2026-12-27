@@ -52,10 +52,11 @@ impl Snapshot {
         self.repository.clone()
     }
     pub fn read(repo: &Repository, token: &Cancel) -> Result<Self, String> {
-        let directory = repo.editor_directory(token)?;
-        let head = crate::commit_operation::head(repo, token)?;
-        let state = repo.operation_state(token)?;
-        let merge_identity = read_merge_identity(&directory, state.operation, token)?;
+        let (directory, head) = worktree(repo, token)?;
+        // Only the exact stage query below is needed. The operation markers
+        // on either side still detect an operation change during the read.
+        let (operation, _) = Repository::operation_markers_at(&directory)?;
+        let merge_identity = read_merge_identity(&directory, operation, token)?;
         let data = repo.read(
             &[
                 OsStr::new("ls-files"),
@@ -65,15 +66,15 @@ impl Snapshot {
             token,
         )?;
         let files = parse(&data)?;
-        let after = repo.operation_state(token)?;
-        if repo.editor_directory(token)? != directory
-            || crate::commit_operation::head(repo, token)? != head
-            || after.operation != state.operation
-            || read_merge_identity(&directory, after.operation, token)? != merge_identity
+        let (after_directory, after_head) = worktree(repo, token)?;
+        if after_directory != directory
+            || after_head != head
+            || Repository::operation_markers_at(&directory)?.0 != operation
+            || read_merge_identity(&directory, operation, token)? != merge_identity
         {
             return Err("Repository changed while reading conflicts; refresh and retry".into());
         }
-        let saved_changes = state.operation == Operation::None
+        let saved_changes = operation == Operation::None
             && saved_changes_context(repo, head.as_deref(), &files, token)?;
         Ok(Self {
             repository: repo.clone(),
@@ -81,12 +82,9 @@ impl Snapshot {
             files,
             head,
             merge_identity,
-            operation: state.operation,
+            operation,
             reversed: saved_changes
-                || matches!(
-                    state.operation,
-                    Operation::RebaseApply | Operation::RebaseMerge
-                ),
+                || matches!(operation, Operation::RebaseApply | Operation::RebaseMerge),
         })
     }
     /// Session identity excludes index changes caused by resolving sibling files.
@@ -116,6 +114,19 @@ impl Snapshot {
             return Err("Conflict changed; refresh before resolving it".into());
         }
         Ok(())
+    }
+}
+
+fn worktree(repo: &Repository, token: &Cancel) -> Result<(PathBuf, Option<String>), String> {
+    match repo.worktree_head(token) {
+        Ok((directory, head, _, _)) => Ok((directory, Some(head))),
+        // Conflict snapshots need only the directory and optional HEAD. An
+        // unborn HEAD or an unrepresentable branch name can defeat the batch.
+        Err(_) if !token.cancelled() => Ok((
+            repo.editor_directory(token)?,
+            crate::commit_operation::head(repo, token)?,
+        )),
+        Err(error) => Err(error),
     }
 }
 

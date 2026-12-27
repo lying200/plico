@@ -660,14 +660,12 @@ impl Repository {
         let detached = self.review_branch(token)?.is_none();
         self.read_operation_state(directory, detached, ReadMode::Review, token)
     }
-    fn read_operation_state(
-        &self,
+    /// For callers that already read the index themselves or only need to
+    /// validate the operation markers (for example a sequencer queue).
+    pub(crate) fn operation_markers_at(
         directory: &Path,
-        detached: bool,
-        mode: ReadMode,
-        token: &Cancel,
-    ) -> Result<crate::operation_state::State> {
-        use crate::operation_state::{Operation, State};
+    ) -> Result<(crate::operation_state::Operation, Option<String>)> {
+        use crate::operation_state::Operation;
         let mut operation = Operation::None;
         for (marker, state) in [
             ("MERGE_HEAD", Operation::Merge),
@@ -731,6 +729,17 @@ impl Repository {
         } else {
             None
         };
+        Ok((operation, rebase_branch))
+    }
+    fn read_operation_state(
+        &self,
+        directory: &Path,
+        detached: bool,
+        mode: ReadMode,
+        token: &Cancel,
+    ) -> Result<crate::operation_state::State> {
+        use crate::operation_state::State;
+        let (operation, rebase_branch) = Self::operation_markers_at(directory)?;
         let unmerged = mode.read(
             self,
             &[
@@ -957,6 +966,56 @@ impl Repository {
     pub fn editor_directory(&self, token: &Cancel) -> Result<PathBuf> {
         self.git_directory(ReadMode::Host, token)
     }
+    /// Resolve a worktree with an existing HEAD in one host Git process.
+    /// Read from the right because the absolute Git directory can contain LF
+    /// and, on Unix, bytes that are not UTF-8. Detached HEAD prints HEAD.
+    pub(crate) fn worktree_head(
+        &self,
+        token: &Cancel,
+    ) -> Result<(PathBuf, String, Option<String>, bool)> {
+        let output = self.read(
+            &[
+                // Query the pseudo-ref HEAD itself. A tag named HEAD would
+                // otherwise make --symbolic-full-name omit the branch line.
+                OsStr::new("-c"),
+                OsStr::new("core.warnAmbiguousRefs=false"),
+                OsStr::new("rev-parse"),
+                OsStr::new("--absolute-git-dir"),
+                OsStr::new("--is-shallow-repository"),
+                OsStr::new("HEAD"),
+                OsStr::new("--symbolic-full-name"),
+                OsStr::new("HEAD"),
+                OsStr::new("--"),
+            ],
+            token,
+        )?;
+        let malformed = "Cannot determine worktree HEAD";
+        let output = output.strip_suffix(b"\n").ok_or(malformed)?;
+        let mut fields = output.rsplitn(5, |&byte| byte == b'\n');
+        let mut next = || {
+            let field = fields.next().ok_or(malformed)?;
+            Ok::<_, &str>(field.strip_suffix(b"\r").unwrap_or(field))
+        };
+        if next()? != b"--" {
+            return Err(malformed.into());
+        }
+        let branch = match std::str::from_utf8(next()?).map_err(|_| malformed)? {
+            "HEAD" => None,
+            name if name.starts_with("refs/heads/") => Some(name.to_owned()),
+            _ => return Err("Unexpected HEAD symbolic reference".into()),
+        };
+        let head = std::str::from_utf8(next()?).map_err(|_| malformed)?;
+        let shallow = match next()? {
+            b"true" => true,
+            b"false" => false,
+            _ => return Err("Invalid shallow repository state".into()),
+        };
+        let directory = path_from_bytes(next()?)?;
+        if !directory.is_absolute() || !is_oid(head) {
+            return Err(malformed.into());
+        }
+        Ok((directory, head.to_owned(), branch, shallow))
+    }
     /// Observation only. Write and recovery operations must re-resolve
     /// editor_directory with the host Git that will execute the operation.
     pub fn review_directory(&self, token: &Cancel) -> Result<PathBuf> {
@@ -1170,9 +1229,9 @@ impl Repository {
                 let _ = tree.terminate();
                 break tree.child.wait();
             }
-            match tree.child.try_wait() {
+            match tree.poll_exit(5) {
                 Ok(Some(s)) => break Ok(s),
-                Ok(None) => thread::sleep(Duration::from_millis(5)),
+                Ok(None) => continue,
                 Err(e) => {
                     let _ = tree.terminate();
                     let _ = tree.child.wait();
@@ -2140,7 +2199,7 @@ impl Repository {
     pub(crate) fn review_boundaries(&self, token: &Cancel) -> Result<(bool, HashSet<String>)> {
         self.boundaries(self.review_is_shallow(token)?, ReadMode::Review, token)
     }
-    fn boundaries(
+    pub(crate) fn boundaries(
         &self,
         shallow: bool,
         mode: ReadMode,

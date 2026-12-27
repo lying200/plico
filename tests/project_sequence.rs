@@ -112,6 +112,48 @@ fn cherry_pick_groups_keep_oldest_first_and_root_specific_results() {
     assert_eq!(b.git(&["branch", "--show-current"]), "destination");
 }
 #[test]
+fn cherry_batch_requires_every_commit_on_current_configured_protected_refs() {
+    let f = Fixture::new();
+    f.git(&["init", "--bare", "-q", ".git/origin.git"]);
+    f.git(&["remote", "add", "origin", ".git/origin.git"]);
+    let base = f.git(&["rev-parse", "HEAD"]);
+    let first = f.commit("one");
+    f.git(&["checkout", "-qb", "peer", &base]);
+    let second = f.commit("two");
+    // Neither protected tip contains both commits.
+    f.git(&["update-ref", "refs/remotes/origin/main", &first.hash]);
+    f.git(&["update-ref", "refs/remotes/origin/master", &second.hash]);
+    let ids = [second, first];
+    let token = Cancel::default();
+    f.git(&["checkout", "-qb", "dest", &base]);
+    let plan = Plan::read(&ids, Kind::CherryPick, &token).unwrap();
+    assert_eq!(
+        plan.editor_directories(&token).unwrap(),
+        [Repository::new(&f.0).editor_directory(&token).unwrap()]
+    );
+    assert!(execute(plan, &token).complete());
+    let log = f.git(&["log", "-2", "--format=%B"]);
+    for id in &ids {
+        assert!(log.contains(&format!("(cherry picked from commit {})", id.hash)));
+    }
+    f.git(&["checkout", "-qb", "next", &base]);
+    let plan = Plan::read(&ids, Kind::CherryPick, &token).unwrap();
+    f.git(&["update-ref", "-d", "refs/remotes/origin/master"]);
+    // An orphan remote, a nested branch and a symref must not count.
+    f.git(&["update-ref", "refs/remotes/old/main", &ids[0].hash]);
+    f.git(&["update-ref", "refs/remotes/origin/topic/main", &ids[0].hash]);
+    f.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/master",
+        "refs/remotes/old/main",
+    ]);
+    assert!(execute(plan, &token).complete());
+    assert!(
+        !f.git(&["log", "-2", "--format=%B"])
+            .contains("cherry picked from commit")
+    );
+}
+#[test]
 fn empty_cherry_pick_stops_later_roots_and_keeps_empty_choice() {
     let a = Fixture::new();
     let b = Fixture::new();

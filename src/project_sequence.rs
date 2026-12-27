@@ -129,6 +129,17 @@ impl Results {
     }
 }
 impl Plan {
+    /// For the editor pump of a freshly prepared operation. Execution still
+    /// checks the current worktree directory under the repository guard.
+    pub fn editor_directories(&self, token: &Cancel) -> Result<Vec<std::path::PathBuf>, String> {
+        self.roots
+            .iter()
+            .map(|root| match &root.prepared {
+                Prepared::CherryPick(pick) => Ok(pick.directory.clone()),
+                Prepared::Revert(_) => root.repository.editor_directory(token),
+            })
+            .collect()
+    }
     /// Remaining selection in Log order, including repository identity.
     pub fn selection(&self) -> Vec<CommitId> {
         self.roots
@@ -158,17 +169,10 @@ impl Plan {
             let prepared = match kind {
                 Kind::Revert => revert_operation::Batch::read(&repository, &group.hashes, token)
                     .map(Prepared::Revert),
-                Kind::CherryPick => (|| {
-                    let protected = repository
-                        .pull_targets(token)?
-                        .branches
-                        .into_iter()
-                        .filter(crate::published_commits::default_protected)
-                        .map(|target| format!("refs/remotes/{}/{}", target.remote, target.branch))
-                        .collect::<Vec<_>>();
-                    cherry_pick::Prepared::read(&repository, &group.hashes, &protected, token)
+                Kind::CherryPick => {
+                    cherry_pick::Prepared::read_default(&repository, &group.hashes, token)
                         .map(Prepared::CherryPick)
-                })(),
+                }
             }
             .map_err(|error| format!("{}: {error}", repository.path.display()))?;
             roots.push(Root {

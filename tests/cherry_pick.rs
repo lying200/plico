@@ -73,6 +73,97 @@ fn run(f: &Fixture, ids: &[String]) -> cherry_pick::Report {
     .unwrap()
 }
 #[test]
+fn batch_checks_every_target_before_starting_the_sequence() {
+    let f = Fixture::new();
+    f.commit("base");
+    let base = f.git(&["rev-parse", "HEAD"], true);
+    f.git(&["checkout", "-b", "topic"], true);
+    f.commit("topic");
+    let topic = f.git(&["rev-parse", "HEAD"], true);
+    f.git(&["checkout", "main"], true);
+    f.git(&["merge", "--no-ff", "-m", "merge", "topic"], true);
+    let merge = f.git(&["rev-parse", "HEAD"], true);
+    let blob = f.git(&["rev-parse", "HEAD:a"], true);
+    let repo = Repository::new(&f.0);
+    let token = Cancel::default();
+    for invalid in [merge.clone(), blob, "0".repeat(40), topic.clone()] {
+        assert!(
+            Prepared::read(&repo, &[topic.clone(), invalid, base.clone()], &[], &token).is_err()
+        );
+    }
+    assert_eq!(f.git(&["rev-parse", "HEAD"], true), merge);
+}
+#[test]
+fn same_commit_with_changed_head_attachment_is_rejected_under_guard() {
+    let f = Fixture::new();
+    f.commit("base");
+    f.git(&["checkout", "-b", "topic"], true);
+    f.commit("topic");
+    let topic = f.git(&["rev-parse", "HEAD"], true);
+    f.git(&["checkout", "main"], true);
+    // A same-named tag must neither mask the pseudo-ref nor hide attachment.
+    f.git(&["update-ref", "refs/tags/HEAD", &topic], true);
+    let repo = Repository::new(&f.0);
+    let token = Cancel::default();
+    let prepared = Prepared::read_default(&repo, std::slice::from_ref(&topic), &token).unwrap();
+    f.git(&["checkout", "--detach"], true);
+    assert!(
+        cherry_pick::execute(
+            &repo,
+            &prepared,
+            std::ffi::OsStr::new("true"),
+            None,
+            &token,
+            &Default::default()
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read_to_string(f.0.join("a")).unwrap(), "base");
+    assert_eq!(run(&f, &[topic]).status, Status::Success);
+    assert!(f.git(&["branch", "--show-current"], true).is_empty());
+}
+#[test]
+fn thousand_commit_selection_reaches_git_as_one_ordered_queue() {
+    use std::{io::Write, process::Stdio};
+    let f = Fixture::new();
+    f.commit("base");
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(&f.0)
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = import.stdin.take().unwrap();
+    for i in 0..1000 {
+        let parent = if i == 0 { "from refs/heads/main\n" } else { "" };
+        writeln!(input, "commit refs/heads/topic\ncommitter Test <test@example.invalid> {} +0000\ndata <<EOF\nstep {i}\nEOF\n{parent}M 100644 inline a\ndata <<EOF\nvalue {i}\nEOF\n", 1600000000 + i).unwrap();
+    }
+    drop(input);
+    assert!(import.wait().unwrap().success());
+    f.commit("conflicting main");
+    let ids: Vec<_> = f
+        .git(&["rev-list", "main..topic"], true)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(ids.len(), 1000);
+    let result = run(&f, &ids);
+    assert_eq!(result.status, Status::Conflicts);
+    assert!(result.recovery.is_some());
+    assert_eq!(f.git(&["rev-parse", "CHERRY_PICK_HEAD"], true), ids[999]);
+    let todo = fs::read_to_string(f.0.join(".git/sequencer/todo")).unwrap();
+    assert_eq!(todo.lines().count(), ids.len());
+    for (line, id) in todo.lines().zip(ids.iter().rev()) {
+        assert!(id.starts_with(line.split_whitespace().nth(1).unwrap()));
+    }
+    f.git(&["cherry-pick", "--abort"], true);
+    assert_eq!(
+        fs::read_to_string(f.0.join("a")).unwrap(),
+        "conflicting main"
+    );
+}
+#[test]
 fn selected_log_rows_apply_oldest_first_and_keep_unrelated_changes() {
     let f = Fixture::new();
     f.commit("base");

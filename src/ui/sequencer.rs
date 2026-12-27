@@ -217,15 +217,8 @@ impl Review {
             }
             if let Request::CherryPick(targets) = &request {
                 let result = (|| {
-                    let protected = repo
-                        .pull_targets(&token)?
-                        .branches
-                        .into_iter()
-                        .filter(plico::published_commits::default_protected)
-                        .map(|target| format!("refs/remotes/{}/{}", target.remote, target.branch))
-                        .collect::<Vec<_>>();
                     let prepared =
-                        plico::cherry_pick::Prepared::read(&repo, targets, &protected, &token)?;
+                        plico::cherry_pick::Prepared::read_default(&repo, targets, &token)?;
                     let result = plico::cherry_pick::execute(
                         &repo,
                         &prepared,

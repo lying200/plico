@@ -78,6 +78,66 @@ impl Drop for Fixture {
     }
 }
 #[test]
+fn local_checkout_rejects_missing_branch_even_if_path_and_remote_exist() {
+    let f = Fixture::new();
+    let head = f.head();
+    fs::create_dir_all(f.0.join("refs/heads")).unwrap();
+    fs::write(f.0.join("refs/heads/topic"), "keep").unwrap();
+    f.git(&["update-ref", "refs/remotes/origin/topic", &head]);
+    f.git(&["tag", "refs/heads/topic"]);
+    assert!(
+        plico::checkout::execute_local(
+            &Repository::new(&f.0),
+            "refs/heads/topic",
+            &head,
+            &head,
+            &Cancel::default(),
+            &Default::default(),
+        )
+        .is_err()
+    );
+    assert_eq!(f.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert!(f.git(&["for-each-ref", "refs/heads/topic"]).is_empty());
+    assert_eq!(
+        fs::read_to_string(f.0.join("refs/heads/topic")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+fn local_checkout_observes_post_hook_branch_even_at_the_same_tip() {
+    let f = Fixture::new();
+    let head = f.head();
+    f.git(&["branch", "topic"]);
+    f.git(&["branch", "other"]);
+    f.git(&["update-ref", "refs/tags/HEAD", &head]);
+    let hooks = f.0.join("test-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(&hook, "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/other\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    f.git(&["config", "core.hooksPath", "test-hooks"]);
+    let result = plico::checkout::execute_local(
+        &Repository::new(&f.0),
+        "refs/heads/topic",
+        &head,
+        &head,
+        &Cancel::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(result.result.command.as_ref().unwrap().status.success());
+    assert!(!result.checked_out("refs/heads/topic", &head));
+    assert_eq!(result.branch.unwrap(), "refs/heads/other");
+    assert_eq!(result.result.head.unwrap(), head);
+    assert!(!result.result.state.unwrap().detached);
+}
+
+#[test]
 fn remote_checkout_attaches_and_tracks() {
     let f = Fixture::new();
     let p = f.plan(None);

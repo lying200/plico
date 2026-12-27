@@ -3,7 +3,7 @@
 //! Upstream copyright JetBrains s.r.o. and contributors, Apache-2.0.
 //! One ordinary attempt; smart checkout/force require separate caller choices.
 use crate::{
-    git::{Cancel, Repository},
+    git::{Cancel, Repository, is_oid},
     operation_process::{self, Outcome, Progress},
     operation_state::State,
 };
@@ -141,15 +141,39 @@ fn validate_local<'a>(
         .filter(|s| !s.is_empty() && !s.starts_with('-'))
         .ok_or("Expected a local branch reference")?;
     repo.text(&["check-ref-format", full_ref], token)?;
-    validate(repo, target, expected_head, token)?;
-    let actual = repo.text(
-        &["rev-parse", "--verify", "--end-of-options", full_ref],
-        token,
-    )?;
-    if actual.trim() != target {
-        return Err("Branch changed; refresh before checking out".into());
-    }
+    validate(repo, target, expected_head, Some(full_ref), token)?;
     Ok(name)
+}
+
+struct Observation {
+    state: Result<State, String>,
+    head: Result<String, String>,
+    branch: Result<String, String>,
+}
+
+/// Read the actual worktree even after cancellation or a failing hook. A
+/// Smart Checkout must take another observation after restoring the stash.
+fn observe(repo: &Repository) -> Observation {
+    let refresh = Cancel::default();
+    if let Ok((directory, head, branch, _)) = repo.worktree_head(&refresh) {
+        return Observation {
+            state: repo.operation_state_at(&directory, branch.is_none(), &refresh),
+            head: Ok(head),
+            // Preserve symbolic-ref --quiet's empty error for detached HEAD.
+            branch: branch.ok_or_else(String::new),
+        };
+    }
+    // Retain independent diagnostics when HEAD is unborn or the symbolic
+    // name cannot be represented by the combined query.
+    Observation {
+        state: repo.operation_state(&refresh),
+        head: repo
+            .text(&["rev-parse", "--verify", "HEAD"], &refresh)
+            .map(|s| s.trim().to_owned()),
+        branch: repo
+            .text(&["symbolic-ref", "--quiet", "HEAD"], &refresh)
+            .map(|s| s.trim().to_owned()),
+    }
 }
 
 fn attempt_local(
@@ -164,21 +188,18 @@ fn attempt_local(
     let name = validate_local(repo, full_ref, target, expected_head, token)?;
     let mut command = repo.operation_command();
     command.env("LC_ALL", "C").env("LANG", "C");
-    command.arg("checkout");
+    command.args(["checkout", "--no-guess"]);
     if force {
         command.arg("--force");
     }
     command.args([name, "--"]);
     let command =
         operation_process::run(&mut command, token, progress, None).map_err(|e| e.to_string());
-    let refresh = Cancel::default();
-    let state = repo.operation_state(&refresh);
-    let head = repo
-        .text(&["rev-parse", "--verify", "HEAD"], &refresh)
-        .map(|s| s.trim().to_owned());
-    let branch = repo
-        .text(&["symbolic-ref", "--quiet", "HEAD"], &refresh)
-        .map(|s| s.trim().to_owned());
+    let Observation {
+        state,
+        head,
+        branch,
+    } = observe(repo);
     Ok(LocalResult {
         result: ResultState {
             command,
@@ -231,14 +252,11 @@ pub fn smart_execute_local(
     };
     let restore = session.restore_saved(reinstate_index, progress);
     let saved_oid = session.saved_oid().map(str::to_owned);
-    let refresh = Cancel::default();
-    let state = repo.operation_state(&refresh);
-    let head = repo
-        .text(&["rev-parse", "--verify", "HEAD"], &refresh)
-        .map(|s| s.trim().to_owned());
-    let branch = repo
-        .text(&["symbolic-ref", "--quiet", "HEAD"], &refresh)
-        .map(|s| s.trim().to_owned());
+    let Observation {
+        state,
+        head,
+        branch,
+    } = observe(repo);
     Ok(LocalSmartResult {
         save,
         checkout,
@@ -317,27 +335,35 @@ fn validate(
     repo: &Repository,
     target: &str,
     expected_head: &str,
+    local_ref: Option<&str>,
     token: &Cancel,
 ) -> Result<(), String> {
-    let oid = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
-    if !oid(target) || !oid(expected_head) {
+    if !is_oid(target) || !is_oid(expected_head) {
         return Err("Invalid checkout commit ID".into());
     }
-    let current = repo.text(&["rev-parse", "--verify", "HEAD"], token)?;
-    if current.trim() != expected_head {
+    // Only full object IDs and check-ref-format validated refs/heads/... are
+    // allowed here. The final separator forbids falling back to a path.
+    let commit = format!("{target}^{{commit}}");
+    let mut args = vec!["rev-parse", "HEAD", &commit];
+    if let Some(name) = local_ref {
+        // A missing refs/heads/topic may still resolve as a nested tag.
+        // Check the resolved ref name in the same process as its tip.
+        args.extend([name, "--symbolic-full-name", name]);
+    }
+    args.push("--");
+    let output = repo.text(&args, token)?;
+    let mut lines = output.lines();
+    if lines.next() != Some(expected_head) {
         return Err("HEAD changed; refresh before checking out".into());
     }
-    let resolved = repo.text(
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{target}^{{commit}}"),
-        ],
-        token,
-    )?;
-    if resolved.trim() != target {
+    if lines.next() != Some(target) {
         return Err("Checkout target is not a commit".into());
+    }
+    if local_ref.is_some() && (lines.next() != Some(target) || lines.next() != local_ref) {
+        return Err("Branch changed; refresh before checking out".into());
+    }
+    if lines.next() != Some("--") || lines.next().is_some() {
+        return Err("Unexpected checkout revision output".into());
     }
     Ok(())
 }
@@ -350,7 +376,7 @@ fn attempt(
     token: &Cancel,
     progress: &Progress,
 ) -> Result<ResultState, String> {
-    validate(repo, target, expected_head, token)?;
+    validate(repo, target, expected_head, None, token)?;
     // Same hash checkout as GitCheckoutRevisionAction; suffix peels explicitly
     // as GitImpl's detach path, also avoiding a ref named like the full hash.
     let mut command = repo.operation_command();
@@ -362,12 +388,7 @@ fn attempt(
     command.args([&format!("{target}^0"), "--"]);
     let command =
         operation_process::run(&mut command, token, progress, None).map_err(|e| e.to_string());
-    // Never use a cancelled token to infer post-write state.
-    let refresh = Cancel::default();
-    let state = repo.operation_state(&refresh);
-    let head = repo
-        .text(&["rev-parse", "--verify", "HEAD"], &refresh)
-        .map(|s| s.trim().to_owned());
+    let Observation { state, head, .. } = observe(repo);
     Ok(ResultState {
         command,
         state,
@@ -398,7 +419,7 @@ pub fn smart_execute(
     progress: &Progress,
 ) -> Result<SmartResult, String> {
     let mut session = crate::update_session::Session::begin(repo, token)?;
-    validate(repo, target, expected_head, token)?;
+    validate(repo, target, expected_head, None, token)?;
     let save = session.save(&format!("Git Review: checkout {target}"), token, progress);
     let checkout = if save
         .as_ref()
@@ -410,11 +431,7 @@ pub fn smart_execute(
     };
     let restore = session.restore_saved(reinstate_index, progress);
     let saved_oid = session.saved_oid().map(str::to_owned);
-    let refresh = Cancel::default();
-    let state = repo.operation_state(&refresh);
-    let head = repo
-        .text(&["rev-parse", "--verify", "HEAD"], &refresh)
-        .map(|s| s.trim().to_owned());
+    let Observation { state, head, .. } = observe(repo);
     Ok(SmartResult {
         save,
         checkout,

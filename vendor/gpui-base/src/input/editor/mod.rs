@@ -186,7 +186,11 @@ impl InputModeKind for EditorMode {
         window: &mut Window,
     ) -> Stateful<Div> {
         element
-            .key_context("Input mode=editor")
+            .key_context("Input CodeEditor mode=editor")
+            .on_action(window.listener_for(entity, EditorState::duplicate))
+            .on_action(window.listener_for(entity, EditorState::move_line_down))
+            .on_action(window.listener_for(entity, EditorState::move_line_up))
+            .on_action(window.listener_for(entity, EditorState::toggle_line_comment))
             .on_action(window.listener_for(entity, InputBaseState::on_action_toggle_code_actions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_go_to_definition))

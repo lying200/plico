@@ -60,7 +60,7 @@ pub(super) fn group(scope: &str) -> Label {
         "Root" => ("Window", "窗口"),
         "History" => ("Git Log", "Git 日志"),
         "Files" => ("Log Files", "日志文件列表"),
-        "Input" => ("Editor Actions", "编辑器操作"),
+        "Input" | "CodeEditor" => ("Editor Actions", "编辑器操作"),
         "ProjectBrowser" => ("Project", "项目文件树"),
         "KeymapTree" => ("Keymap Tree", "快捷键树"),
         "ProjectFileTab" => ("Source Files", "源文件"),
@@ -176,11 +176,15 @@ pub(super) fn overlap(a: &str, b: &str) -> bool {
             ),
             "List" => matches!(child, "PushDiff" | "RebaseDiff" | "Input"),
             "ProjectFileTab" | "SelectionHistoryWindow" => {
-                matches!(child, "FileHistory" | "Input" | "Diff" | "DiffMode")
+                matches!(
+                    child,
+                    "FileHistory" | "Input" | "CodeEditor" | "Diff" | "DiffMode"
+                )
             }
             "Input" => matches!(
                 child,
-                "BranchPopup"
+                "CodeEditor"
+                    | "BranchPopup"
                     | "Popover"
                     | "CommitEditor"
                     | "AuthFields"
@@ -197,7 +201,7 @@ pub(super) fn overlap(a: &str, b: &str) -> bool {
             ),
             "Diff" => matches!(
                 child,
-                "PushDiff" | "RebaseDiff" | "MergeEditor" | "FileHistory"
+                "CodeEditor" | "PushDiff" | "RebaseDiff" | "MergeEditor" | "FileHistory"
             ),
             _ => false,
         }

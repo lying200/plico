@@ -101,6 +101,12 @@ pub(super) fn build(cx: &App) -> Catalog {
             project::DeleteProjectItems => ("Delete", "删除") "delete";
         );
     }
+    group!("CodeEditor",
+        gpui::base::input::ToggleLineComment => ("Comment with Line Comment", "切换行注释") "ctrl-/";
+        gpui::base::input::Duplicate => ("Duplicate Line or Selection", "复制行或选区") "ctrl-d";
+        gpui::base::input::MoveLineUp => ("Move Line Up", "上移行") "alt-shift-up";
+        gpui::base::input::MoveLineDown => ("Move Line Down", "下移行") "alt-shift-down";
+    );
     group!("ProjectFileTab",
         project::ShowFileHistory => ("Show File History", "显示文件历史");
         project::ToggleLineHistory => ("Annotate", "显示或隐藏行注解");

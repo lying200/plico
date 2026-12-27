@@ -389,10 +389,31 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.move_vertical(display_lines, false, window, cx);
     }
 
+    // Home and Shift+Home share the same stops. Keep existing visual-line
+    // navigation for wrapped continuations and plain inputs.
+    pub(super) fn home_offset(&self, sel: &CursorSelection) -> usize {
+        let offset = sel.cursor_offset();
+        let start = self.start_of_line_at(offset, self.line_end_affinity_for(sel));
+        if !self.is_code_editor() {
+            return start;
+        }
+        let row = self.text.offset_to_point(offset).row;
+        if start != self.text.line_start_offset(row) {
+            return start;
+        }
+        let line = self.text.slice_line(row);
+        let indent = line.chars().take_while(|c| matches!(c, ' ' | '\t')).count();
+        if indent < line.len() && (offset == start || offset > start + indent) {
+            start + indent
+        } else {
+            start
+        }
+    }
+
     pub(super) fn home(&mut self, _: &MoveHome, window: &mut Window, cx: &mut Context<Self>) {
         self.move_all_cursors(
             |s, sel| {
-                let offset = s.start_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel));
+                let offset = s.home_offset(sel);
                 (offset, s.preferred_column_for(offset), false)
             },
             Some(MoveDirection::Up),

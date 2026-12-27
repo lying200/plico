@@ -3,6 +3,8 @@
 //! Rebased ce76b45 KeymapImpl, KeymapScheme, KeyboardShortcutPanel (Apache 2.0).
 mod catalog;
 mod components;
+#[cfg(all(test, feature = "desktop-tests"))]
+mod line_tests;
 mod local;
 mod storage;
 #[cfg(all(test, feature = "desktop-tests"))]
@@ -119,7 +121,7 @@ impl Catalog {
         // expose the Log's Ctrl+D while the user is in the Commit sidebar.
         let predicate = match scope {
             "Review" if action.as_any().is::<crate::ui_actions::Expand>() => {
-                "Review && !LocalChanges && !VersionCompare && !StashFiles && !BranchCompareFiles"
+                "Review && !CodeEditor && !LocalChanges && !VersionCompare && !StashFiles && !BranchCompareFiles"
             }
             "Review" if action.as_any().is::<crate::ui_actions::Refresh>() => {
                 "Review && !LocalChanges"

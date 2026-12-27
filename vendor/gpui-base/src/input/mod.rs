@@ -51,6 +51,9 @@ mod language;
 pub mod language_config;
 #[path = "base/layout.rs"]
 mod layout;
+#[path = "editor/line_actions.rs"]
+mod line_actions;
+pub use line_actions::{Duplicate, MoveLineDown, MoveLineUp, ToggleLineComment};
 #[path = "editor/lsp/mod.rs"]
 mod lsp;
 #[path = "base/mask_pattern.rs"]

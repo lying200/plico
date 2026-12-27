@@ -1562,10 +1562,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         self.undo_manager.break_transaction_coalescing();
-        self.select_all_cursors_to(
-            |s, sel| s.start_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel)),
-            cx,
-        );
+        self.select_all_cursors_to(Self::home_offset, cx);
     }
 
     pub(super) fn select_to_end_of_line(

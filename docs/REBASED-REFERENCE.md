@@ -17349,3 +17349,32 @@ ts-boundary → ts-enter、py-boundary → py-enter 在行尾注释前分别是�
 下一行保存得到四、八个空格。pair-before → pair-enter → pair-undo 验证两个带间隙的花括号分行，
 Ctrl+Z 一次还原。tab-col1、tab-stop、tab-stop2、backspace 为列 1 开始 Tab、Tab、退格。
 相对粘贴、输入法与单栏批量撤销用 GPUI 桌面用例验证，未替换用户系统剪贴板。
+
+### 编辑器行操作
+
+**行操作源码与本地映射。** 对照 [Rebased ce76b45](https://github.com/detachhead/rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform)（与上方的安装构建不同）。
+`platform-resources/src/keymaps/$default.xml` 中 EditorDuplicate、MoveLineUp/Down、CommentByLineComment、
+EditorLineStart[WithSelection] 对应 Ctrl+D、Alt+Shift+↑/↓、Ctrl+/ 和 [Shift+]Home。
+`platform-impl/.../openapi/editor/actions/{DuplicateAction,EditorActionUtil}.java` 中，
+有选区时在末尾插入副本并选中副本，否则复制当前整行并保持列位置。Home 从正文到首个非空白字符，
+再到列 0，Shift 保持锚点。与 `ts-duplicate`、`ts-word-duplicate`、`home1/2` 一致。
+`lang-impl/.../codeInsight/editorActions/moveUpDown/{MoveLineHandler,MoverWrapper}.java`
+和 `lang-api` 下同包 LineMover 按行与相邻块交换，不触发重排，越界不移动。见 `ts-move-down/up`。
+`lang-impl/.../codeInsight/generation/CommentByLineCommentHandler.java` 排除止于末行开头的末行，
+非空行全已注释时取消注释。TextMate 实测列 0 加前缀和空格，保留整行选区，单光标下移。
+对应 `vendor/gpui-base/src/input/editor/{mod,line_actions}.rs` 与 `base/{movement,state}.rs`，
+`src/keymap/{catalog,components}.rs` 仅在代码区分派新命令。复用原有编辑保护、撤销和可改键设置。
+Plico 按文件语言选择行注释前缀，不引入 PSI 或跨语言注入，普通 JSON、纯文本不添注释。
+移动只交换源文本，保留原有文件尾换行状态。多光标与复杂折行在参考端未实测。
+
+Windows 150% DPI、深色、独立桌面，EditLab@591c9c7 重新从本地 bare 克隆，初始干净。
+`artifacts/edit-basics/plico-lines/` 下 before 为旧版，first 为开发构建 305e8f71，
+同名截图、acceptance.log 与 checked.txt。双 Shift 打开 main.ts:2，旧版 Ctrl+D
+误进历史 Diff。新版 ts-end、ts-home1/2、ts-shome1/2 从行末回首字再回列 0，
+Shift 保持锚点。ts-duplicate、ts-word-duplicate 复制整行跟随新行、选词只复制所选且选中新副本。
+ts-move-down/up 和 java-range、java-move-up/down 验证 Alt+Shift+方向键交换单行和两行，
+后者停在下行列 0 的选区跟随移动，不包含下行，java-bound-top 在首行上移无效。
+ts-comment、ts-comment-next、ts-uncomment 与 java-comment、java-restore、
+py-comment 验证 Ctrl+/ 添加或移除行首注释，保留原缩进，无选区连按逐行推进。
+严格 JSON 保持原文，区别于参考端 TextMate，以免生成无效 JSON。复制、移动、注释逐次 Ctrl+Z，
+Ctrl+S 后 21 处落盘检查全部通过，最终工作树干净。本组仅覆盖工作区源码页，未用历史快照写入。

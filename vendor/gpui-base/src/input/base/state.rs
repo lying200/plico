@@ -394,6 +394,12 @@ impl PrepaintCaretGeometry {
     }
 }
 
+// A line operation can touch N ranges while retaining just one selection.
+// Do not derive its source document's carets from the number of replacements.
+type DirectedRanges = Vec<(Range<usize>, bool)>;
+type BlockSelections = (DirectedRanges, DirectedRanges);
+type EditObserver = dyn Fn(&[(Range<usize>, &str)], bool, Option<BlockSelections>, &mut Window, &mut App);
+
 /// The shared text-editing engine behind [`crate::input::InputState`],
 /// [`crate::input::TextareaState`] and [`crate::input::EditorState`].
 ///
@@ -485,8 +491,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) pattern: Option<regex::Regex>,
     pub(super) validate: Option<Box<dyn Fn(&str, &mut App) -> bool + 'static>>,
     /// Validate the entire input transaction before any text is changed.
-    edit_guard: Option<Box<dyn Fn(&[(Range<usize>, &str)], &mut App) -> bool>>,
-    edit_observer: Option<Rc<dyn Fn(&[(Range<usize>, &str)], bool, &mut Window, &mut App)>>,
+    edit_guard: Option<Box<dyn Fn(&[(Range<usize>, &str)], &[Range<usize>], &mut App) -> bool>>,
+    edit_observer: Option<Rc<EditObserver>>,
     history_delegate: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
     history_capture: Option<Rc<dyn Fn(&str) -> Rc<dyn std::any::Any>>>,
     history_restore: Option<Rc<dyn Fn(&dyn std::any::Any, &str)>>,
@@ -3893,7 +3899,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     fn notify_edits(&self, edits: &[(Range<usize>, &str)], composition: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(observer) = self.edit_observer.clone() {
-            observer(edits, composition, window, cx);
+            observer(edits, composition, None, window, cx);
         }
     }
 
@@ -3919,6 +3925,33 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub(crate) fn replace_text_in_ranges(
         &mut self,
         edits: &[(Range<usize>, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.replace_ranges(edits, None, window, cx)
+    }
+
+    pub(super) fn apply_block_edits(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        after: Vec<CursorSelection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.undo_manager.begin_transaction();
+        let accepted = self.replace_ranges(edits, Some(after), window, cx);
+        self.undo_manager.commit_transaction();
+        if accepted {
+            self.cursor_line_end_affinity = false;
+            self.scroll_to(self.cursor(), None, cx);
+        }
+        accepted
+    }
+
+    fn replace_ranges(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        after: Option<Vec<CursorSelection>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -3962,8 +3995,17 @@ impl<M: InputModeKind> InputBaseState<M> {
             );
         }
 
-        if self.edit_guard.as_ref().is_some_and(|guard| !guard(&sorted, cx)) {
-            return false;
+        if let Some(guard) = &self.edit_guard {
+            // Outdent can skip unindented rows. Check the original selections
+            // too so a read-only row cannot silently split a block operation.
+            let selected = if after.is_some() {
+                self.selections.iter().copied().map(Range::from).collect()
+            } else {
+                Vec::new()
+            };
+            if !guard(&sorted, &selected, cx) {
+                return false;
+            }
         }
 
         // Wrap multiple edits in one explicit transaction so they undo as a
@@ -4064,9 +4106,49 @@ impl<M: InputModeKind> InputBaseState<M> {
         M::refresh_language_features(self, window, cx);
         self.update_search(cx);
 
-        // Compute the resulting cursors.
+        let block = after.as_ref().filter(|_| self.edit_observer.is_some()).map(|after| {
+            let ranges = |cursors: &[CursorSelection]| -> DirectedRanges {
+                cursors.iter().map(|s| (s.start..s.end, s.reversed)).collect()
+            };
+            (ranges(&original_selections), ranges(after))
+        });
+        let new_selections = after.unwrap_or_else(|| self.carets_after_edits(&sorted, original_selections));
+        self.selections.replace_all(new_selections);
+        self.selections.merge_overlapping();
+
+        if recorded {
+            self.undo_manager.record_auto_closed_pairs(
+                auto_closed_pairs_before,
+                self.mode.auto_closed_pairs().clone(),
+            );
+            self.undo_manager.record_selections(
+                selections_before, self.selections.iter().copied().collect(),
+            );
+        }
+
+        if let Some(observer) = self.edit_observer.clone() {
+            observer(&sorted, false, block, window, cx);
+        }
+        self.ime_marked_range.take();
+        self.update_preferred_column();
+        self.dismiss_touch_selection(cx);
+        if self.is_multi_line() {
+            self.mode.update_auto_grow(&self.display_map);
+        }
+        if self.emit_events {
+            cx.emit(InputEvent::Change);
+        }
+        cx.notify();
+        true
+    }
+
+    fn carets_after_edits(
+        &mut self,
+        sorted: &[(Range<usize>, &str)],
+        original_selections: Vec<CursorSelection>,
+    ) -> Vec<CursorSelection> {
         // One collapsed cursor per edit, at the end of its inserted text.
-        let mut ascending: Vec<(Range<usize>, &str)> = sorted.clone();
+        let mut ascending: Vec<(Range<usize>, &str)> = sorted.to_vec();
         ascending.sort_by_key(|edit| edit.0.start);
         let text_len = self.text.len();
         let mut delta: isize = 0;
@@ -4102,32 +4184,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 ));
             }
         }
-        self.selections.replace_all(new_selections);
-        self.selections.merge_overlapping();
-
-        // Record the cursor snapshots for undo/redo restore.
-        let selections_after: Vec<CursorSelection> = self.selections.iter().copied().collect();
-        if recorded {
-            self.undo_manager.record_auto_closed_pairs(
-                auto_closed_pairs_before,
-                self.mode.auto_closed_pairs().clone(),
-            );
-            self.undo_manager
-                .record_selections(selections_before, selections_after);
-        }
-
-        self.notify_edits(&sorted, false, window, cx);
-        self.ime_marked_range.take();
-        self.update_preferred_column();
-        self.dismiss_touch_selection(cx);
-        if self.is_multi_line() {
-            self.mode.update_auto_grow(&self.display_map);
-        }
-        if self.emit_events {
-            cx.emit(InputEvent::Change);
-        }
-        cx.notify();
-        true
+        new_selections
     }
 
     /// Update fold candidates from tree-sitter syntax tree (full extraction).
@@ -4345,7 +4402,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         }
 
         // Single-line path
-        if self.edit_guard.as_ref().is_some_and(|guard| !guard(&[(range.clone(), new_text)], cx)) {
+        if self.edit_guard.as_ref().is_some_and(|guard| !guard(&[(range.clone(), new_text)], &[], cx)) {
             return;
         }
         let old_text = self.text.clone();
@@ -4510,7 +4567,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             .unwrap_or(self.selected_range());
         let range = self.normalize_token_range(range);
 
-        if self.edit_guard.as_ref().is_some_and(|guard| !guard(&[(range.clone(), new_text)], cx)) {
+        if self.edit_guard.as_ref().is_some_and(|guard| !guard(&[(range.clone(), new_text)], &[], cx)) {
             if starts_composition { self.undo_manager.commit_transaction(); }
             return;
         }
@@ -11314,7 +11371,7 @@ impl InputBaseState<crate::input::EditorMode> {
     /// rejected as a whole. The guard must not mutate its mapping on acceptance:
     /// it is a validation hook, not a document change notification. Explicit
     /// programmatic replacement APIs bypass it to rebuild a projection.
-    pub fn set_edit_guard(&mut self, guard: impl Fn(&[(Range<usize>, &str)], &mut App) -> bool + 'static) {
+    pub fn set_edit_guard(&mut self, guard: impl Fn(&[(Range<usize>, &str)], &[Range<usize>], &mut App) -> bool + 'static) {
         self.edit_guard = Some(Box::new(guard));
     }
 
@@ -11323,7 +11380,7 @@ impl InputBaseState<crate::input::EditorMode> {
     /// `composition` distinguishes IME preedit updates from committed input.
     /// The callback may update another document, but must not re-enter this
     /// editor. Explicit programmatic rebuilds do not invoke this observer.
-    pub fn set_edit_observer(&mut self, observer: impl Fn(&[(Range<usize>, &str)], bool, &mut Window, &mut App) + 'static) {
+    pub fn set_edit_observer(&mut self, observer: impl Fn(&[(Range<usize>, &str)], bool, Option<BlockSelections>, &mut Window, &mut App) + 'static) {
         self.edit_observer = Some(Rc::new(observer));
     }
 
@@ -11364,10 +11421,33 @@ impl InputBaseState<crate::input::EditorMode> {
     pub fn apply_projected_batch(
         &mut self,
         edits: &[(Range<usize>, String)],
+        block: Option<BlockSelections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.replace_text_in_ranges(edits, window, cx)
+        let Some((before, after)) = block else {
+            return self.replace_text_in_ranges(edits, window, cx);
+        };
+        if before.is_empty() || after.is_empty() || !self.is_editable() {
+            return false;
+        }
+        let mut make_cursors = |ranges: DirectedRanges| -> Vec<_> {
+            ranges.into_iter().map(|(r, reversed)| {
+                let mut s = CursorSelection::new(self.selections.generate_id(), r.start, r.end);
+                s.reversed = reversed;
+                s
+            }).collect()
+        };
+        let before = make_cursors(before);
+        let after = make_cursors(after);
+        let old = self.selections.iter().copied().collect();
+        self.selections.replace_all(before);
+        if self.apply_block_edits(edits, after, window, cx) {
+            true
+        } else {
+            self.selections.replace_all(old);
+            false
+        }
     }
 
     /// Apply a projected editor's normalized source edit without generating

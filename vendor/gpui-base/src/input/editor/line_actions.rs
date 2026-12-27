@@ -20,22 +20,10 @@ impl EditorState {
         if edits.is_empty() || !self.is_editable() || self.ime_marked_range.is_some() {
             return;
         }
-        let before = self.selections.iter().copied().collect();
-        self.undo_manager.begin_transaction();
-        if self.replace_text_in_ranges(&edits, window, cx) {
-            for sel in &mut after {
-                sel.column_anchor = None;
-            }
-            self.selections.replace_all(after);
-            self.selections.merge_overlapping();
-            self.cursor_line_end_affinity = false;
-            self.update_preferred_column();
-            self.undo_manager
-                .record_selections(before, self.selections.iter().copied().collect());
-            self.scroll_to(self.cursor(), None, cx);
-            cx.notify();
+        for sel in &mut after {
+            sel.column_anchor = None;
         }
-        self.undo_manager.commit_transaction();
+        self.apply_block_edits(&edits, after, window, cx);
     }
 
     pub(super) fn duplicate(&mut self, _: &Duplicate, window: &mut Window, cx: &mut Context<Self>) {

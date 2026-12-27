@@ -85,7 +85,7 @@ fn mixed_block_outdent_is_atomic_and_guarded(cx: &mut TestAppContext) {
         editor.update(cx, |e, _| {
             assert_eq!(e.text().to_string(), text);
             assert_eq!(e.selected_range(), selected);
-            e.set_edit_guard(|_, _| false);
+            e.set_edit_guard(|_, _, _| false);
         });
         cx.simulate_keystrokes("tab");
         editor.read_with(cx, |e, _| {
@@ -204,7 +204,7 @@ fn enter_between_spaced_braces_keeps_the_tab_style_and_one_undo(cx: &mut TestApp
         editor.update(cx, |e, _| {
             assert_eq!(e.text().to_string(), text);
             assert_eq!(e.cursor(), caret);
-            e.set_edit_guard(|_, _| false);
+            e.set_edit_guard(|_, _, _| false);
         });
         cx.simulate_keystrokes("enter");
         editor.read_with(cx, |e, _| {
@@ -281,6 +281,48 @@ fn paste_adds_only_the_anchor_indent_preserving_relative_indents_and_undo(cx: &m
             assert_eq!(editor.read_with(cx, |e, _| e.text().to_string()), expected);
             cx.simulate_keystrokes("ctrl-z");
             assert_eq!(editor.read_with(cx, |e, _| e.text().to_string()), text);
+        }
+    });
+}
+
+#[gpui::test]
+fn paste_protects_literal_contents_but_indents_code_after_closed_strings(cx: &mut TestAppContext) {
+    let text = "  foo\nnext";
+    with_editor(cx, "typescript", TWO, text, |editor, cx| {
+        for (language, input, expected) in [
+            ("typescript", "const s = `a\n  b`;", None),
+            ("javascript", "call();\nconst s = `a\\`\nb`;", None),
+            ("python", "s = \"\"\"a\nb\"\"\"", None),
+            ("python", "s = f'''{a}\n\tb'''", None),
+            ("bash", "cat <<'END'\nhello\nEND", None),
+            ("bash", "s='a\nb'", None),
+            ("rust", "let s = r##\"a\"\nb\"##;", None),
+            ("rust", "let s = \"a\nb\";", None),
+            ("typescript", "log(`ok`);\nf();", Some("log(`ok`);\n  f();")),
+            ("python", "s = '你好'\nf()", Some("s = '你好'\n  f()")),
+            ("bash", "echo \"ok\"\nls", Some("echo \"ok\"\n  ls")),
+            ("rust", "f(\"ok\");\ng();", Some("f(\"ok\");\n  g();")),
+        ] {
+            editor.update(cx, |e, cx| {
+                e.set_highlighter(language, cx);
+                e.set_selected_range(2..5, cx);
+            });
+            cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(input.into())));
+            cx.simulate_keystrokes("ctrl-v");
+            let pasted = expected.unwrap_or(input);
+            editor.read_with(cx, |e, _| {
+                assert_eq!(
+                    e.text().to_string(),
+                    format!("  {pasted}\nnext"),
+                    "{language}"
+                );
+                assert_eq!(e.cursor(), 2 + pasted.len());
+            });
+            cx.simulate_keystrokes("ctrl-z");
+            editor.read_with(cx, |e, _| {
+                assert_eq!(e.text().to_string(), text);
+                assert_eq!(e.selected_range(), 2..5);
+            });
         }
     });
 }

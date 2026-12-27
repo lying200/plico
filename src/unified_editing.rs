@@ -45,19 +45,31 @@ impl UnifiedEditing {
             let state = mapping.clone();
             let working = source.clone();
             let docs = documents.clone();
-            editor.set_edit_guard(move |edits, cx| {
+            editor.set_edit_guard(move |edits, selections, cx| {
                 let state = state.borrow();
                 state.valid
                     && !docs.locked()
                     && working.read(cx).text() == state.source.as_str()
+                    && selections
+                        .iter()
+                        .all(|r| state.projection.working_range(r.clone()).is_some())
                     && edits
                         .iter()
                         .all(|(r, _)| state.projection.working_range(r.clone()).is_some())
             });
             let state = mapping.clone();
             let working = source.clone();
-            editor.set_edit_observer(move |edits, composition, window, cx| {
+            editor.set_edit_observer(move |edits, composition, block, window, cx| {
                 let mut state = state.borrow_mut();
+                let block = block.map(|(before, after)| {
+                    let before: Vec<_> = before
+                        .into_iter()
+                        .filter_map(|(range, rev)| {
+                            state.projection.working_range(range).map(|r| (r, rev))
+                        })
+                        .collect();
+                    (before, after)
+                });
                 // The guard validated the whole batch. Input delivers disjoint
                 // edits in descending order, so all mapped ranges still refer
                 // to the same pre-edit document. Keep IME on the single path.
@@ -68,7 +80,7 @@ impl UnifiedEditing {
                         return;
                     };
                     state.source.replace_range(mapped.clone(), text);
-                    if edits.len() == 1 {
+                    if edits.len() == 1 && block.is_none() {
                         working.update(cx, |s, cx| {
                             s.apply_projected_edit(mapped, text, composition, window, cx)
                         });
@@ -76,8 +88,27 @@ impl UnifiedEditing {
                         batch.push((mapped, (*text).to_owned()));
                     }
                 }
+                let block = block.map(|(before, after)| {
+                    let mut after: Vec<_> = after
+                        .into_iter()
+                        .filter_map(|(range, rev)| {
+                            state.projection.working_range(range).map(|r| (r, rev))
+                        })
+                        .collect();
+                    // A line comment can advance onto a deleted line. Leave the
+                    // source caret after the insertion on the last writable row.
+                    if after.is_empty()
+                        && let Some((range, text)) = batch.last()
+                    {
+                        let pos = range.start + text.len();
+                        after.push((pos..pos, false));
+                    }
+                    (before, after)
+                });
                 if !batch.is_empty()
-                    && !working.update(cx, |s, cx| s.apply_projected_batch(&batch, window, cx))
+                    && !working.update(cx, |s, cx| {
+                        s.apply_projected_batch(&batch, block, window, cx)
+                    })
                 {
                     state.valid = false;
                     return;
@@ -455,8 +486,28 @@ mod tests {
             source.read_with(cx, |s, _| s.text().to_string()),
             "   one\n   two\nthree\n"
         );
+        assert_eq!(source.read_with(cx, |s, _| s.selected_range()), 0..14);
+        // The removed row itself needs no outdent. Its presence in the
+        // selection still protects the entire block.
+        display.update(cx, |e, cx| e.set_selected_range(0..22, cx));
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(
+            source.read_with(cx, |s, _| s.text().to_string()),
+            "   one\n   two\nthree\n"
+        );
         cx.simulate_keystrokes("ctrl-z");
         assert_eq!(source.read_with(cx, |s, _| s.text().to_string()), text);
+        assert_eq!(source.read_with(cx, |s, _| s.selected_range()), 0..8);
+        // Continue in the working document as after switching to a split
+        // diff. Redo must restore one selection, not two generated carets.
+        cx.update(|w, cx| {
+            source.update(cx, |s, cx| {
+                s.step_history(false, w, cx);
+                assert_eq!(s.selected_range(), 0..14);
+                s.replace_text_in_range(None, "next\n", w, cx);
+                assert_eq!(s.text().to_string(), "next\nthree\n");
+            })
+        });
     }
     #[gpui::test]
     fn left_working_projection_edits_shared_source_and_protects_fixed_rows(

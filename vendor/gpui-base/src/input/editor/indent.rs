@@ -411,16 +411,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             })
             .collect();
 
-        self.undo_manager.begin_transaction();
-        if self.replace_text_in_ranges(&edits, window, cx) {
-            self.selections.replace_all(after);
-            self.selections.merge_overlapping();
-            self.undo_manager.record_selections(before, self.selections.iter().copied().collect());
-            self.update_preferred_column();
-            self.scroll_to(self.cursor(), None, cx);
-            cx.notify();
-        }
-        self.undo_manager.commit_transaction();
+        self.apply_block_edits(&edits, after, window, cx);
     }
 
     /// The exclusive end of a selection at column zero belongs to the prior line.
@@ -438,9 +429,48 @@ impl<M: InputModeKind> InputBaseState<M> {
         first..=last
     }
 
+    /// The anchor's syntax cannot tell us whether a newline in the clipboard
+    /// belongs to a literal. Leave the whole block alone for ambiguous delimiters
+    /// or quotes spanning a line, without parsing a second document on paste.
+    fn paste_may_contain_multiline_literal(language: &str, text: &str) -> bool {
+        if text.contains("\\\n") || text.contains("\"\"\"") || text.contains("'''") {
+            return true;
+        }
+        let quotes: &[u8] = match language {
+            "bash" | "shell" | "sh" | "ruby" | "php" if text.contains("<<") => return true,
+            "bash" | "shell" | "sh" | "ruby" | "php" => b"'\"`",
+            "javascript" | "typescript" | "jsx" | "tsx" | "go" => b"`",
+            // Raw strings can contain arbitrary unescaped double quotes.
+            "rust" if text.contains("#\"") => return true,
+            "rust" => b"\"",
+            _ => return false,
+        };
+        let mut quote = None;
+        let mut bytes = text.bytes();
+        while let Some(b) = bytes.next() {
+            if let Some(open) = quote {
+                if b == b'\n' {
+                    return true;
+                }
+                if b == open {
+                    quote = None;
+                } else if b == b'\\' && open != b'\'' && language != "go" {
+                    bytes.next();
+                }
+            } else if quotes.contains(&b) {
+                quote = Some(b);
+            }
+        }
+        false
+    }
+
     /// Paste a block relative to the insertion point. Keep the clipboard's
     /// original leading whitespace, including any literal tabs.
     pub(super) fn indent_pasted_block(&self, text: &str) -> Option<String> {
+        // Bound synchronous clipboard analysis independently of the output size.
+        if text.len() > 256 * 1024 {
+            return None;
+        }
         let (first, rest) = text.split_once('\n')?;
         if !self.mode.is_smart_indent()
             || self.ime_marked_range.is_some()
@@ -452,9 +482,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         let anchor = self.active_selection().start;
         let start = self.text.line_start_offset(self.text.offset_to_point(anchor).row);
         let prefix = self.text.slice(start..anchor);
+        let LayoutMode::CodeEditor { language, .. } = &self.mode else {
+            return None;
+        };
         if prefix.len() == 0
             || !prefix.chars().all(|c| matches!(c, ' ' | '\t'))
-            || self.mode.language_config()?.brackets.is_empty()
+            || language.config().brackets.is_empty()
+            || Self::paste_may_contain_multiline_literal(&language.name(), text)
         {
             return None;
         }

@@ -17378,3 +17378,15 @@ ts-comment、ts-comment-next、ts-uncomment 与 java-comment、java-restore、
 py-comment 验证 Ctrl+/ 添加或移除行首注释，保留原缩进，无选区连按逐行推进。
 严格 JSON 保持原文，区别于参考端 TextMate，以免生成无效 JSON。复制、移动、注释逐次 Ctrl+Z，
 Ctrl+S 后 21 处落盘检查全部通过，最终工作树干净。本组仅覆盖工作区源码页，未用历史快照写入。
+
+**块操作的文本与选区保护**。沿用上述 PasteHandler、IndentSelectionAction 和 DuplicateAction 的
+普通代码块与整行选区对照。Plico 的 `input/editor/indent.rs` 对疑似跨行字符串、heredoc
+和大于 256 KiB 的粘贴不额外补缩进，避免改写文本内容。此判断偏保守，注释中的分隔符也可能
+让代码按原样粘贴。单栏 Diff 在 `src/unified_editing.rs` 和 `input/base/state.rs` 一起映射
+行操作前后的选区和方向，整段跨只读行时拒绝。两项为本地数据保护，未验证 Rebased 对应边界。
+
+同一 EditLab 的 Windows 验证见 `artifacts/edit-basics/bench/`。第一轮 Release 的
+`release2/{java-enter,ts-tab,python}.png` 与落盘内容一致。最后一轮开发构建
+`final-block/{before,block,comment,undo-comment,undo-tab,redo-tab,duplicate,restore,saved}.png`
+在 main.ts 连续缩进、注释、撤销、重做、复制再撤销，继续输入只替换选中的两行。
+单栏 Diff 切回源文档后的继续输入和 12 组粘贴用 GPUI 测试验证，未使用系统剪贴板。

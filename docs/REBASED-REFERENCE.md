@@ -16904,3 +16904,74 @@ DirectX 资源，需在窗口销毁时同步注销。此项属于本地平台资
 打开云端 Demo，选择独立窗口，分别以 2100×1500 和 1440×1080 关闭五次。对照 baseline、
 other1 和 original5，原窗口保留 Commit 01000 和 file-000.rs，选中底色与悬浮提示随焦点变化。
 两组均未再出现显存逐次累积，第一次额外分配的显存没有全部回落。未覆盖不同 DPI。
+
+## Windows 主菜单和最近项目列表
+
+Windows Rebased 1.1.20（262.10968.SNAPSHOT），144 DPI，英文深色。使用独立 Windows 桌面和配置，临时 hyperframes 仓库仅一条 main 提交，干净，origin 是同目录本地裸仓库。未操作用户项目。项目名指临时样本。菜单、项目和欢迎页来自三套独立会话。截图及启动日志均在 `artifacts/hyper-ui/reference/`。逻辑尺寸记录取自实际 Swing 控件。150% 下单倍离屏图不能准确度量字宽，路径效果以 Win32 PrintWindow 的 *-physical.png 为准。
+
+### 主菜单
+
+- 默认 Merge with Main Toolbar。宽 1398 时直接显示完整菜单栏（project-wide.png）。735 宽保留 File、Edit 和 ›（compact-header.png），点 › 立即展开完整菜单和首个隐藏项目 View 的下拉（compact-open.png、compact-menu.png）。Esc 回到 compact-escape.png。
+- View → Appearance → Main Menu → Hide under Hamburger Button（view-appearance.png、main-modes.png）。1080×730 的 hamburger.png 中仅按钮占位。停留 1.1 秒显示 Main Menu 及 Alt+反斜杠提示（hamburger-hover.png、hamburger-tooltip.png）。
+- 单击按钮，工具栏从同一位置（x=51）展开成高 32 的菜单栏，同时第一个 File 的下拉在 y=32 打开，New 首项高亮，旧提示消失，右侧按钮变暗。见 hamburger-click.png 与 hamburger-file.png。同一菜单栏悬停 Git 后直接切换到该下拉（hamburger-switch.png、hamburger-git.png）。Esc 一次关闭、恢复原工具栏和项目树焦点（hamburger-escape.png）。没有选择 Git 写命令。原生尺寸补图为 hamburger-click-physical.png 和 hamburger-file-physical.png。按 Alt+反斜杠也立即展开 File（hamburger-key.png、hamburger-key-file.png），左方向键循环到 Help（hamburger-key-left.png、hamburger-key-help.png），Esc 退出（hamburger-key-escape.png）。
+
+### 项目与欢迎页
+
+- 顶栏项目名打开独立弹窗，顶端与按钮下缘对齐。42 个长路径目录的窗宽 1275，24 个较短路径的窗宽 628，高均为 1002。宽度随内容变化，弹窗可超出主窗，遮住底层内容。先列 Open 和 Clone，再列打开的项目、最近项目。当前项目带分支，最近项目行约 52 高，图标 20，路径位于名称正下方，整行高亮，末端保留滚动条。Esc 返回原视图，树焦点恢复。见 project-popup-frame.png、popup-physical.png、compact-physical.png、project-return.png。
+- welcome.png 为无项目启动的 800×650 窗口，搜索框先获焦。右侧动作、搜索与分隔线独立于列表。42 条项目，列表视口 537×528，分隔线下方间距 10，项目行高 52、左缩进 8。悬停行显示更多按钮，宽路径在按钮和滚动条前以省略号收尾。垂直滚动条 14 宽，实际滑块约 7，圆端，未滚动也可见（welcome-physical.png）。未手测滚轮、跨屏、浅色和极限溢出。
+
+
+### 源码核对与本地映射
+
+源码基于 [Rebased ce76b45](https://github.com/detachhead/rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform/platform-impl/src/com/intellij) 的平台实现，未确认与安装包逐行一致。下列类位于该目录。
+
+- openapi/wm/impl/customFrameDecorations/header/toolbar/MainMenuButton.kt 的 ShowMenuAction 和 ExpandableMenu.kt 的 switchState、selectMenu 会一起展开菜单栏、选择菜单并打开弹窗。registerMenuButtonShortcut 从动作读取快捷键并更新提示，对应 src/keymap/catalog.rs 的主菜单动作。openapi/wm/impl/headertoolbar/MainMenuWithButton.kt 的紧凑模式从首个隐藏项开始。Plico 在 src/ui/chrome.rs 保留汉堡模式和已有的导航、Git 两组，首次直接打开导航，后续左右切换，退出时恢复工具栏。原状只展开横条，见 artifacts/hyper-ui/hyperBefore1/main-click.png。
+- openapi/wm/impl/headertoolbar/ProjectToolbarWidgetAction.kt 使用两行显示、图标后留 8，ide/ReopenProjectAction.kt 将主目录缩为 ~。ui/popup/WizardPopup.java 按内容和滚动条计算宽度，无水平滚动，高度限制为屏幕的四分之三。Plico 的 GPUI 弹层只能在客户区内布局，项目选择器改为按内容计算并限制在视口内，长文本显式省略，为滚动条预留宽度。原状见 hyperBefore1/projects.png。
+- openapi/wm/impl/welcomeScreen/ProjectsTabFactory.kt 把操作区与纵向滚动视口分开，recentProjects/RecentProjectFilteringTree.kt 约束行宽、预留操作区并提供完整路径提示。src/ui.rs 欢迎页需要固定行高，避免长路径挤占操作区，滚动条只在内容溢出时显示。保留 Plico 的 20 条最近项目上限。原状见 hyperBefore1/welcome-hover.png。
+
+### 大量远程分支和标签的 Git Log
+
+在 Windows Rebased 1.1.20（262.10968.SNAPSHOT），使用隔离桌面和独立用户目录打开
+HyperRefs。临时仓库起初干净，main 和 1,373 个远程分支、522 个标签分别指向
+1,896 个不同提交，origin 指向临时 bare 仓库。截图及事件在 `artifacts/hyper-log/rebased/`。
+entry.png 中焦点在左侧项目树，中央显示 Loading VCS Log，loaded.png 显示 1,896 行
+和右侧空选择提示。点击首行后 picked.png 中焦点移至提交表，右侧显示 sample.txt
+和提交详情。点击日志刷新后 refreshed.png 仍保留首行。右下角通知来自隔离桌面
+Windows 最近项目菜单和 Defender，未改变系统设置，未验证快捷键和错误态。
+
+对照 [Rebased ce76b45](https://github.com/detachhead/rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa/plugins/git4idea/backend/src)，
+不假定与安装包一致。log/GitLogProvider.kt 的 readFirstBlock 使用 HEAD、--branches、
+--remotes 限量读取，readAllHashes 通过 history/GitLogUtil.java 的 LOG_ALL 加上 --tags，
+使用 --date-order。GitLogUtil.collectMetadata 和 sendHashesToStdin 通过 --stdin
+逐行传入明确的提交 ID。Plico 的 src/git.rs 需要在分页与筛选间固定快照，不能每次重新
+解析移动的引用。保留已验证的根提交及顺序，首次与续页、拓扑、计数、作者和位置查询
+将过长的根列表改由标准输入传入，路径仍由 -- 分隔。保持 WSL 已有的只读桥接查询。
+Windows 上复现见 `artifacts/hyper-log/read-only.log`，包含 1,891 个根的实仓复现和
+1,896 个根的隔离样本，旧参数方式均报 206，标准输入方式均成功。
+
+### 边界复查
+
+同样的独立 Rebased 环境另建干净、仅一条 main 提交的临时仓库，配本地 bare remote。
+在 artifacts/hyper-ui/reference/ 中，brief-popup.png 的 3 个最近项目全部可见，没有滚动条。
+extra-before.png、extra-popup.png、extra-shrunk.png、extra-shrunk-popup.png 显示主窗从
+735×725 缩至 525×490 时，独立项目窗仍在屏幕坐标 (235,112)，大小仍为 609×1002。
+Plico 弹层只能留在客户区，因此按 WizardPopup 的屏幕约束改为在每次绘制时重算客户区上限，
+保留焦点与选中项。原本缩窗后右边界消失，见 artifacts/hyper-ui/hyperResize6/reduced.png。
+
+汉堡菜单的 key-start.png、key-wrap-up.png、key-wrap-down.png 中 New ↑ 到 Exit，↓ 回 New。
+key-before-skip.png、key-skip-up.png、key-skip-down.png 中 Export 与 New Projects Setup
+之间跳过禁用项。key-escape.png 中焦点回到树。结合 ExpandableMenu.kt 的 Swing 选择路径，
+核对安装包 JBR 25.0.4+1-b508.27 的 [BasicPopupMenuUI.java](https://github.com/JetBrains/JetBrainsRuntime/blob/4af5e1194b7f/src/java.desktop/share/classes/javax/swing/plaf/basic/BasicPopupMenuUI.java)
+的 selectItem 和 findEnabledChild，按方向查找可用菜单项，至首尾回绕，禁用项是否可选取决于主题。
+Plico 的 vendor/gpui-component/src/menu/popup_menu.rs 应在边界重新找可用项。原先 ↓ 两次
+会选到禁用的后退，见 artifacts/hyper-ui/hyperKeys7/wrap.png。
+
+### Plico Windows 复测
+
+以下目录相对于 `artifacts/hyper-ui/`，除原仓库的只读 Git 查询外，均使用隔离桌面、临时配置和独立测试仓库。
+
+- `hyperError1/failure.png` 在 rc.3 复现 206。hyperframes 的 1,923 条引用去重后有 1,891 个起点，仅哈希及分隔符就占 77,531 个字符。原仓库只读记录见 `artifacts/hyper-log/read-only.log`。同引用副本跳过 LFS 下载，保留指针文件。修复后 `hyperFinalUI/selected.png` 和 `refreshed.png` 能查看提交与文件并保留选择，`more.png` 从 1,000 条续载至 2,000 条，共 12,652 条。同 Rebased 的 HyperRefs 样本见 `hyperRefs1/{selected,refresh,loaded}.png`，刷新后仍选中含 sample.txt 的提交，可加载全部 1,896 条。
+- `src/git_history_inputs.rs` 在宿主查询超过 128 个根时使用 `--stdin`，`src/git.rs` 的五类查询共用相同的根和路径分隔。仓库回归 `many_history_roots_keep_one_ordered_walk_and_frozen_paging` 覆盖 1,005 个根、翻页间分支移动、路径过滤、作者和定位。Windows 定向 25 项及 WSL 实机桥接 4 项通过。Git for Windows 2.54.0 对 SHA-256 同时间戳样本的 128、129、240 个根，无路径、指定路径及缺失路径共 45 次对照输出逐字节一致。见 `artifacts/hyper-log/{targeted,sha256}.log`、`wsl-live.log`。
+- 在 144 DPI 下，中文浅色的 `hyperFinalUI/{title,navigate,git-hover,esc,by-key,git-key}.png` 记录悬停提示、点击即展开首个下拉、悬停换组、Esc 退出及键盘入口和左右切换。Plico 只展示已实现的导航与 Git，不增加 File 占位。上下键回绕跳过禁用项，项目弹层内不抢占主菜单快捷键。焦点恢复见 `ui::chrome::tests`。中文深色下的方向键回绕、快捷键互斥和弹层打开后缩放主窗见 `hyperFinalEdges/{wrap,suppressed,open,reduced,expanded}.png`。
+- `hyperFinalUI/{welcome,welcome-hover,projects,longpath,small-projects,dismissed}.png` 覆盖 20 条最近项目、悬停移除入口、长路径、窄窗及关闭。欢迎页操作区固定，列表行高 52，溢出时显示竖向滑块。项目弹层保留当前分支和打开、克隆入口。超宽路径在滑块前省略，悬停可读完整路径，窄窗换行见 `hyperHover4/narrow.png`。弹层会盖住底下的编辑区，与参考一致，但只在主窗内按可用宽高布局。英文深色短列表、移除最近项、从欢迎页打开、切换项目时不留上个项目的详情见 `hyperShort8/{picker,removed,welcome-open,transition,switched}.png`。滚轮手感未验证。
+- 最终 10 项桌面专项通过（`popup-final.log`）。此前全量 252 项中有 1 项导航定位失败，运行期间系统时钟跳变，同一可执行文件单测重跑及最终专项均通过，原因未确定（`desktop.log`、`nav-rerun.log`）。

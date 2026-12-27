@@ -2,7 +2,7 @@ use crate::ThemeStyled as _;
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
 use crate::menu::menu_item::MenuItemElement;
-use crate::scroll::ScrollableElement;
+use crate::scroll::{ScrollableElement, Scrollbar, ScrollbarMode};
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
@@ -303,6 +303,13 @@ impl PopupMenuItem {
     }
 }
 
+/// Layout for menus whose content is cached while the host window resizes.
+pub struct PopupMenuLayout {
+    pub width: Pixels,
+    pub max_height: Pixels,
+    pub scrollbar_mode: Option<ScrollbarMode>,
+}
+
 pub struct PopupMenu {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) menu_items: Vec<PopupMenuItem>,
@@ -337,6 +344,7 @@ pub struct PopupMenu {
     /// The parent menu of this menu, if this is a submenu
     parent_menu: Option<WeakEntity<Self>>,
     scrollable: bool,
+    viewport_layout: Option<Box<dyn Fn(&Window) -> PopupMenuLayout>>,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
     // This will update on render
@@ -388,6 +396,7 @@ impl PopupMenu {
             check_side: Side::Left,
             bounds: Bounds::default(),
             scrollable: true,
+            viewport_layout: None,
             scroll_handle: ScrollHandle::default(),
             external_link_icon: true,
             size: Size::default(),
@@ -553,6 +562,12 @@ impl PopupMenu {
     /// Set the menu to be scrollable to show vertical scrollbar.
     pub fn scrollable(mut self, scrollable: bool) -> Self {
         self.scrollable = scrollable;
+        self
+    }
+
+    /// Recompute dimensions without rebuilding the items or resetting focus.
+    pub fn viewport_layout(mut self, layout: impl Fn(&Window) -> PopupMenuLayout + 'static) -> Self {
+        self.viewport_layout = Some(Box::new(layout));
         self
     }
 
@@ -1087,27 +1102,20 @@ impl PopupMenu {
         }
 
         let last_clickable_ix = self.clickable_menu_items().last().map(|(ix, _)| ix);
-        self.set_selected_index(last_clickable_ix.unwrap_or(0), cx);
+        if let Some(last) = last_clickable_ix {
+            self.set_selected_index(last, cx);
+        }
     }
 
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        let Some(ix) = self.selected_index else {
-            self.set_selected_index(0, cx);
-            return;
-        };
-
-        if let Some((next_ix, _)) = self
-            .menu_items
-            .iter()
-            .enumerate()
-            .find(|(i, item)| *i > ix && item.is_clickable())
-        {
+        let next = self.clickable_menu_items()
+            .find(|(i, _)| self.selected_index.is_none_or(|ix| *i > ix))
+            .or_else(|| self.clickable_menu_items().next())
+            .map(|(ix, _)| ix);
+        if let Some(next_ix) = next {
             self.set_selected_index(next_ix, cx);
-            return;
         }
-
-        self.set_selected_index(0, cx);
     }
 
     fn selected_disclosure(&self) -> Option<bool> {
@@ -1701,7 +1709,8 @@ impl Render for PopupMenu {
         // Bound menus by the client viewport, including callers supplying a
         // larger preferred height. Long menus must not require caller opt-in.
         let viewport_limit = (window.viewport_size().height - px(16.)).max(px(0.));
-        let max_height = self.max_height
+        let layout = self.viewport_layout.as_ref().map(|layout| layout(window));
+        let max_height = layout.as_ref().map(|layout| layout.max_height).or(self.max_height)
             .unwrap_or_else(|| (window.viewport_size().height * 0.5).min(px(450.)))
             .min(viewport_limit);
 
@@ -1710,7 +1719,8 @@ impl Render for PopupMenu {
             .iter()
             .any(|item| item.has_left_icon(self.check_side));
 
-        let max_width = self.max_width();
+        let width = layout.as_ref().map(|layout| layout.width);
+        let max_width = width.unwrap_or_else(|| self.max_width());
         let options = RenderOptions {
             has_left_icon,
             check_side: self.check_side,
@@ -1750,7 +1760,7 @@ impl Render for PopupMenu {
                     .p_1()
                     .gap_y_0p5()
                     .min_w(rems(8.))
-                    .when_some(self.min_width, |this, min_width| this.min_w(min_width))
+                    .when_some(width.or(self.min_width), |this, min_width| this.min_w(min_width))
                     .max_w(max_width)
                     .when_some(self.min_height, |this, height| this.min_h(height.min(max_height)))
                     .when(self.scrollable, |this| {
@@ -1769,7 +1779,11 @@ impl Render for PopupMenu {
                     .on_prepaint(move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds)),
             )
             .when(self.scrollable, |this| {
-                this.vertical_scrollbar(&self.scroll_handle)
+                if let Some(mode) = layout.and_then(|layout| layout.scrollbar_mode) {
+                    this.child(Scrollbar::vertical(&self.scroll_handle).mode(mode))
+                } else {
+                    this.vertical_scrollbar(&self.scroll_handle)
+                }
             })
     }
 }

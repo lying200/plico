@@ -1246,7 +1246,7 @@ impl Repository {
         {
             return Err("Author catalogue requires full commit IDs".into());
         }
-        let mut args = vec![
+        let args = [
             "-c",
             "log.mailmap=false",
             "log",
@@ -1257,13 +1257,10 @@ impl Repository {
             "-z",
             "--format=%an%x00%ae",
         ];
-        args.extend(roots.iter().map(String::as_str));
-        args.push("--");
-        self.read_stream(
-            &args.iter().map(OsStr::new).collect::<Vec<_>>(),
-            token,
-            |out, _| crate::authors::read_catalog(out),
-        )
+        let (args, input) = history_inputs::history_args(&args, roots, None);
+        self.read_stream_input(&args, input, token, |out, _| {
+            crate::authors::read_catalog(out)
+        })
     }
     /// GitUserRegistry uses effective Git config, not the process's author env.
     /// --default distinguishes missing values from command/read failures without
@@ -1328,7 +1325,7 @@ impl Repository {
                 offset += page.commits.len();
             }
         }
-        let mut args = vec![
+        let args = [
             "log",
             "--date-order",
             "--no-patch",
@@ -1337,14 +1334,11 @@ impl Repository {
             "--no-decorate",
             "--format=%H",
         ];
-        args.extend(roots.iter().map(String::as_str));
-        args.push("--");
+        let (args, input) = history_inputs::history_args(&args, roots, None);
         let target = target.to_owned();
-        self.read_stream(
-            &args.iter().map(OsStr::new).collect::<Vec<_>>(),
-            token,
-            move |out, _| crate::history_position::read_position(out, &target),
-        )
+        self.read_stream_input(&args, input, token, move |out, _| {
+            crate::history_position::read_position(out, &target)
+        })
     }
     pub fn topology_page(
         &self,
@@ -1397,12 +1391,7 @@ impl Repository {
         ];
         let filter_args = filter.map(LogFilter::arguments).unwrap_or_default();
         args.extend(filter_args.iter().map(String::as_str));
-        args.extend(roots.iter().map(String::as_str));
-        args.push("--");
-        if let Some(filter) = filter {
-            args.extend(filter.paths.iter().map(String::as_str));
-        }
-        let output = self.review_text(&args, token)?;
+        let output = utf8(self.review_history(&args, roots, filter, token)?)?;
         let mut commits = Vec::with_capacity(limit + 1);
         for line in output.lines() {
             if token.cancelled() {
@@ -1457,12 +1446,12 @@ impl Repository {
         let filter_args = filter.map(LogFilter::arguments).unwrap_or_default();
         let mut args = vec!["-c", "log.mailmap=false", "rev-list", "--count"];
         args.extend(filter_args.iter().map(String::as_str));
-        args.extend(roots.iter().map(String::as_str));
-        args.push("--");
-        if let Some(filter) = filter {
-            args.extend(filter.paths.iter().map(String::as_str));
-        }
-        self.text(&args, token)?
+        let (args, input) = history_inputs::history_args(&args, roots, filter);
+        let bytes = match input {
+            Some(input) => self.read_with_input(&args, input, token),
+            None => self.read(&args, token),
+        }?;
+        utf8(bytes)?
             .trim()
             .parse()
             .map_err(|_| "Invalid history count".into())
@@ -1527,24 +1516,15 @@ impl Repository {
             &count,
         ];
         args.extend(filter_args.iter().map(String::as_str));
-        args.extend(roots.iter().map(String::as_str));
-        args.push("--");
-        if let Some(filter) = filter {
-            args.extend(filter.paths.iter().map(String::as_str));
-        }
         #[cfg(windows)]
         if roots.iter().all(|id| is_oid(id)) && wsl::location(&self.path).is_some() {
             // The bridge already supplies --literal-pathspecs. Keep range
             // queries for operation previews on their existing host path.
-            let bytes =
-                self.review_read(&args[1..].iter().map(OsStr::new).collect::<Vec<_>>(), token)?;
+            let bytes = self.review_history(&args[1..], roots, filter, token)?;
             return crate::topology::read(bytes.as_slice()).map_err(|e| e.to_string());
         }
-        self.read_stream(
-            &args.iter().map(OsStr::new).collect::<Vec<_>>(),
-            token,
-            |out, _| crate::topology::read(out),
-        )
+        let (args, input) = history_inputs::history_args(&args, roots, filter);
+        self.read_stream_input(&args, input, token, |out, _| crate::topology::read(out))
     }
     /// Branch menus need reference metadata, not a history page. Reuse the
     /// same peeling/parser rules with an explicitly empty commit selection.
@@ -1915,12 +1895,12 @@ impl Repository {
                     })
                     .collect::<Result<_>>()?;
             } else {
-                args.extend(tips.iter().map(String::as_str));
-                args.push("--");
-                if let Some(filter) = text_filter {
-                    args.extend(filter.paths.iter().map(String::as_str));
-                }
-                commits = parse_history(&self.review_text(&args, token)?)?;
+                commits = parse_history(&utf8(self.review_history(
+                    &args,
+                    &tips,
+                    text_filter,
+                    token,
+                )?)?)?;
             }
         }
 

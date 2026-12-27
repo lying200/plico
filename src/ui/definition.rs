@@ -132,7 +132,7 @@ impl Review {
         if self.welcome
             || self.operation.busy()
             || self.settings_open
-            || self.main_menu_expanded
+            || self.main_menu_popup.is_some()
             || self.adjacent_menu.is_some()
             || window.has_active_dialog(cx)
         {

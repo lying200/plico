@@ -1327,6 +1327,82 @@ fn filtered_graph_windows_keep_real_diff_base_and_project_hidden_parent() {
 }
 
 #[test]
+fn many_history_roots_keep_one_ordered_walk_and_frozen_paging() {
+    use std::{io::Write, process::Stdio};
+    // Even SHA-1 roots alone would exceed CreateProcessW's 32,767 characters.
+    // Import the entire history and its tags in one process.
+    let f = Fixture::new();
+    let mut git = Command::new("git")
+        .arg("-C")
+        .arg(&f.0)
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = std::io::BufWriter::new(git.stdin.take().unwrap());
+    for i in 1..=1005 {
+        writeln!(
+            input,
+            "commit refs/heads/main\nmark :{i}\ncommitter Tester <test@example.invalid> {} +0000\ndata 5\nentry\nM 100644 inline sample.txt\ndata 4\n{i:04}\n",
+            1_750_000_000 + i
+        )
+        .unwrap();
+    }
+    for i in 1..=1004 {
+        writeln!(input, "reset refs/tags/v{i}\nfrom :{i}\n").unwrap();
+    }
+    drop(input);
+    assert!(git.wait().unwrap().success());
+    f.git(&["read-tree", "--reset", "-u", "HEAD"]);
+    let expected = f.git(&["rev-list", "--date-order", "HEAD"]);
+    let ids: Vec<_> = expected.lines().collect();
+    let repo = f.repo();
+    let token = Cancel::default();
+    let first = repo.snapshot(None, 1000, None, &token).unwrap();
+    let tips = &first.tips;
+    assert_eq!(tips.len(), 1005);
+    assert!(first.more);
+    assert!(
+        first
+            .commits
+            .iter()
+            .map(|c| c.id.as_str())
+            .eq(ids[..1000].iter().copied())
+    );
+    f.write("sample.txt", "new head");
+    f.commit("after snapshot");
+    let page = repo.topology_page(tips, 1000, 10, &token).unwrap();
+    assert!(!page.more);
+    assert!(
+        page.commits
+            .iter()
+            .map(|c| c.id.as_str())
+            .eq(ids[1000..].iter().copied())
+    );
+    assert_eq!(
+        repo.commit_position(tips, ids[1004], &token).unwrap(),
+        Some(1004)
+    );
+    assert_eq!(repo.author_catalog(tips, &token).unwrap().users().len(), 1);
+    let mut filter = LogFilter {
+        paths: vec!["sample.txt".into()],
+        ..Default::default()
+    };
+    let filtered =
+        plico::history::read_filtered(&repo, None, 0, 10, Some(tips), &filter, &token).unwrap();
+    assert_eq!(filtered.snapshot.commits[0].id, ids[0]);
+    assert_eq!(
+        plico::history::count(&repo, tips, Some(&filter), &token).unwrap(),
+        1005
+    );
+    filter.paths[0] = "missing.txt".into();
+    assert_eq!(
+        plico::history::count(&repo, tips, Some(&filter), &token).unwrap(),
+        0
+    );
+}
+
+#[test]
 fn graph_only_pages_match_history_and_keep_fixed_roots() {
     let f = Fixture::new();
     f.write("base.txt", "base");

@@ -8,6 +8,7 @@ actions!(
         ToggleLogDirectory,
         Open,
         OpenSettings,
+        ShowMainMenu,
         CreateBranch,
         RenameBranch,
         Older,

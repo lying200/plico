@@ -124,6 +124,9 @@ impl Catalog {
             "Review" if action.as_any().is::<crate::ui_actions::Refresh>() => {
                 "Review && !LocalChanges"
             }
+            "Review" if action.as_any().is::<crate::ui_actions::ShowMainMenu>() => {
+                "Review && !PopupMenu && !Popover"
+            }
             "Review" if action.as_any().is::<crate::ui_actions::Find>() => {
                 "Review && !Input || BranchPopup"
             }

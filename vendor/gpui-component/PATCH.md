@@ -2,6 +2,8 @@
 
 Upstream: gpui-component 0.7.3, crates.io source; original Apache license retained.
 
+`src/menu/{mod,popup_menu}.rs` adds an optional viewport layout callback. The project switcher can resize a cached popup and keep the thumb visible for overflowing lists without rebuilding its items. Other menus retain their sizing and themed scrollbar. Up and Down skip disabled rows and separators even when wrapping around the ends of the menu.
+
 `src/diff/mod.rs`: defer the measured-viewport notification to `Window::on_next_frame`. A plain notification during the canvas draw does not schedule another frame. The initial line-width estimate otherwise remains visible until unrelated interaction: short split diffs occupy only part of the viewport. The existing `record_paint` change check prevents a continuous redraw loop. No source buffers or row caches are added.
 
 Native regression: `scripts/windows-check-diff-width.ps1` checks the dark-theme submodule fixture screenshot. Before correction, the green row ends at 58% of the window width; run the same check after correction. This is a fixture-specific layout test, not a general screenshot comparator or scrolling test.

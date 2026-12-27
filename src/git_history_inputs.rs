@@ -1,8 +1,67 @@
 //! Request-scoped metadata shared by history pages and their refresh baseline.
 //! Rebased 2450423: GitRepositoryImpl repoInfo and GitLogProvider readFirstBlock.
 //! Never reuse this input for writes or a later refresh request.
-use super::{Cancel, Repository, Result};
-use std::{collections::HashSet, path::PathBuf};
+use super::{Cancel, LogFilter, Repository, Result};
+use std::{collections::HashSet, ffi::OsStr, path::PathBuf};
+
+/// Keep a single walk over the captured roots. Splitting the walk changes
+/// date order, skip/count and shared ancestry, and --all would reread refs.
+pub(super) fn history_args<'a>(
+    options: &[&'a str],
+    roots: &'a [String],
+    filter: Option<&'a LogFilter>,
+) -> (Vec<&'a OsStr>, Option<Vec<u8>>) {
+    let mut args: Vec<_> = options.iter().copied().map(OsStr::new).collect();
+    // Leave room for the repository, paths and other filters under the
+    // Windows command line limit, including with 64-digit object IDs.
+    let input = if roots.len() > 128 {
+        args.push(OsStr::new("--stdin"));
+        let mut input = Vec::with_capacity(roots.iter().map(|id| id.len() + 1).sum());
+        for id in roots {
+            input.extend_from_slice(id.as_bytes());
+            input.push(b'\n');
+        }
+        Some(input)
+    } else {
+        args.extend(roots.iter().map(OsStr::new));
+        None
+    };
+    args.push(OsStr::new("--"));
+    if let Some(filter) = filter {
+        args.extend(filter.paths.iter().map(OsStr::new));
+    }
+    (args, input)
+}
+
+impl Repository {
+    pub(super) fn review_history(
+        &self,
+        options: &[&str],
+        roots: &[String],
+        filter: Option<&LogFilter>,
+        token: &Cancel,
+    ) -> Result<Vec<u8>> {
+        // WSL transports the argv over its pipe already. If it declines a
+        // request (e.g. over the bridge budget), use the bounded host argv.
+        #[cfg(windows)]
+        if super::wsl::location(&self.path).is_some() {
+            let mut args: Vec<_> = options.iter().copied().map(OsStr::new).collect();
+            args.extend(roots.iter().map(OsStr::new));
+            args.push(OsStr::new("--"));
+            if let Some(filter) = filter {
+                args.extend(filter.paths.iter().map(OsStr::new));
+            }
+            if let Some(reply) = super::wsl::query(&self.path, &args, token) {
+                return reply?.data();
+            }
+        }
+        let (args, input) = history_args(options, roots, filter);
+        match input {
+            Some(bytes) => self.read_with_input(&args, bytes, token),
+            None => self.read(&args, token),
+        }
+    }
+}
 
 pub(crate) struct HistoryInputs {
     pub path: PathBuf,

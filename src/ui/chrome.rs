@@ -44,28 +44,51 @@ impl Review {
             }
         }
     }
+
+    pub(super) fn show_main_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.main_menu_popup.is_some()
+            || self.welcome
+            || self.settings_open
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+        {
+            return;
+        }
+        self.main_menu_unshallow = self.unshallow_repository(window, cx);
+        self.main_menu_origin = window.focused(cx);
+        self.main_menu_popup = Some(MainMenuSection::Navigate);
+        cx.notify();
+    }
+
     pub(super) fn main_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.main_menu_expanded {
-            return titlebar_button("main-menu")
-                .focus_handle(self.main_menu_focus.clone())
-                .ghost()
-                .icon(jb_icon("windowsMenu@20x20_dark.svg"))
-                .icon_size(px(20.))
-                .tooltip(t("Main menu"))
-                .accessibility_label(t("Main menu"))
-                .on_click(cx.listener(|s, _, window, cx| {
-                    s.main_menu_unshallow = s.unshallow_repository(window, cx);
-                    s.main_menu_expanded = true;
-                    s.main_menu_origin = window.focused(cx);
-                    cx.notify();
-                }))
-                .into_any_element();
+        if self.main_menu_popup.is_none() {
+            return titlebar_menu(
+                titlebar_menu_button("main-menu")
+                    .focus_handle(self.main_menu_focus.clone())
+                    .ghost()
+                    .icon(jb_icon("windowsMenu@20x20_dark.svg"))
+                    .icon_size(px(20.))
+                    .tooltip(crate::keymap::hint(
+                        t("Main menu"),
+                        "Review",
+                        &ShowMainMenu,
+                        cx,
+                    ))
+                    .accessibility_label(t("Main menu"))
+                    .on_click(cx.listener(|s, _, window, cx| s.show_main_menu(window, cx))),
+            )
+            .into_any_element();
         }
 
         let owner = cx.entity().downgrade();
         let navigate_owner = owner.clone();
         let navigate_lifecycle = owner.clone();
         let git_lifecycle = owner.clone();
+        let origin = self
+            .main_menu_origin
+            .clone()
+            .unwrap_or_else(|| self.focus.clone());
+        let navigate_origin = origin.clone();
         let disabled = self.operation.busy() || self.settings_open;
         let navigation = titlebar_menu_button("navigate-menu")
             .focus_handle(self.main_menu_focus.clone())
@@ -87,7 +110,8 @@ impl Review {
                 let forward = navigate_owner.clone();
                 let files = navigate_owner.clone();
                 let text = navigate_owner.clone();
-                menu.min_w(px(313.))
+                menu.action_context(navigate_origin.clone())
+                    .min_w(px(313.))
                     .icon_size(px(16.))
                     .shortcut_size(px(13.))
                     .disabled_opacity(0.45)
@@ -142,6 +166,7 @@ impl Review {
                                 let _ = text.update(cx, |s, cx| s.find_in_files(w, cx));
                             }),
                     )
+                    .select_first()
             })
             .open(self.main_menu_popup == Some(MainMenuSection::Navigate))
             .clear_on_close(true)
@@ -179,7 +204,7 @@ impl Review {
                             }),
                     );
                 }
-                menu
+                menu.action_context(origin.clone()).select_first()
             })
             .open(self.main_menu_popup == Some(MainMenuSection::Git))
             .clear_on_close(true)
@@ -245,9 +270,9 @@ impl Review {
     }
 
     pub(super) fn close_main_menu(&mut self, cx: &mut Context<Self>) {
-        self.main_menu_expanded = false;
         self.main_menu_popup = None;
         self.main_menu_origin = None;
+        self.main_menu_unshallow = None;
         cx.notify();
     }
 
@@ -294,90 +319,12 @@ impl Review {
                             .flex_shrink_0(),
                     ),
             )
-            .dropdown_menu(move |mut menu, _, cx| {
+            .dropdown_menu(move |menu, window, cx| {
                 let Some(view) = owner.upgrade() else {
                     return menu;
                 };
-                let state = view.read(cx);
-                let disabled = state.operation.busy() || state.settings_open;
-                let projects = state.recent_projects.clone();
-                let current = state.repo.path.clone();
-                let open_owner = owner.clone();
-                menu = menu.min_w(px(280.)).max_w(px(360.)).item(
-                    PopupMenuItem::new(t("Open…"))
-                        .icon(jb_icon("open_dark.svg"))
-                        .disabled(disabled)
-                        .on_click(move |_, window, cx| {
-                            let _ = open_owner.update(cx, |s, cx| {
-                                if !s.operation.busy() && !s.settings_open {
-                                    s.open(window, cx);
-                                }
-                            });
-                        }),
-                );
-                let mut seen = HashSet::from([project_identity(&current)]);
-                let recent = projects
-                    .into_iter()
-                    .filter(|path| seen.insert(project_identity(path)))
-                    .collect::<Vec<_>>();
-                for (i, path) in std::iter::once(current).chain(recent).enumerate() {
-                    if i == 0 {
-                        menu = menu.separator().label(t("Open Projects"));
-                    }
-                    if i == 1 {
-                        menu = menu.separator().label(t("Recent Projects"));
-                    }
-                    let selected = i == 0;
-                    let item_path = path.clone();
-                    let select_owner = owner.clone();
-                    menu = menu.item(
-                        PopupMenuItem::element(move |_, cx| {
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .gap_2()
-                                .py(px(4.))
-                                .items_start()
-                                .child(project_avatar(&item_path, 20.))
-                                .child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .font_weight(FontWeight::NORMAL)
-                                        .child(
-                                            div()
-                                                .text_size(cx.theme().font_size)
-                                                .line_height(px(18.))
-                                                .truncate()
-                                                .child(
-                                                    item_path
-                                                        .file_name()
-                                                        .unwrap_or_default()
-                                                        .to_string_lossy()
-                                                        .into_owned(),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .line_height(px(16.))
-                                                .text_color(rgb(crate::ui_theme::palette(cx).muted))
-                                                .truncate()
-                                                .child(project_display_path(&item_path)),
-                                        ),
-                                )
-                        })
-                        .disabled(disabled)
-                        .on_click(move |_, window, cx| {
-                            let _ = select_owner.update(cx, |s, cx| {
-                                if !selected && !s.operation.busy() && !s.settings_open {
-                                    s.choose_project_window(path.clone(), window, cx);
-                                }
-                            });
-                        }),
-                    );
-                }
-                menu
+                view.read(cx)
+                    .project_picker(menu, owner.clone(), window, cx)
             })
             .map(titlebar_menu)
     }
@@ -404,10 +351,14 @@ impl Review {
                     .child(gpui_kit::img(crate::assets::APP_ICON).size(px(20.))),
             )
             .child(self.main_menu(cx));
-        if self.main_menu_expanded {
-            return toolbar
-                .child(div().flex_1())
-                .child(self.settings_title_button(cx));
+        if self.main_menu_popup.is_some() {
+            return toolbar.child(div().flex_1()).child(
+                h_flex()
+                    .gap_2()
+                    .opacity(0.5)
+                    .child(self.search_title_button(cx))
+                    .child(self.settings_title_button(cx)),
+            );
         }
         toolbar
             .child(self.project_menu(cx))
@@ -553,22 +504,24 @@ impl Review {
                 )
             })
             .child(div().flex_1())
-            .child(
-                titlebar_button("title-search")
-                    .ghost()
-                    .icon(jb_icon("search_dark.svg"))
-                    .icon_size(px(20.))
-                    .tooltip(crate::keymap::hint(
-                        t("Search Everywhere"),
-                        "Review",
-                        &SearchEverywhere,
-                        cx,
-                    ))
-                    .accessibility_label(t("Search Everywhere"))
-                    .disabled(self.settings_open)
-                    .on_click(cx.listener(|s, _, w, cx| s.open_search(true, w, cx))),
-            )
+            .child(self.search_title_button(cx))
             .child(self.settings_title_button(cx))
+    }
+
+    fn search_title_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        titlebar_button("title-search")
+            .ghost()
+            .icon(jb_icon("search_dark.svg"))
+            .icon_size(px(20.))
+            .tooltip(crate::keymap::hint(
+                t("Search Everywhere"),
+                "Review",
+                &SearchEverywhere,
+                cx,
+            ))
+            .accessibility_label(t("Search Everywhere"))
+            .disabled(self.settings_open)
+            .on_click(cx.listener(|s, _, w, cx| s.open_search(true, w, cx)))
     }
 
     fn settings_title_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -906,5 +859,135 @@ impl Review {
                     .and_then(|i| self.file_tabs.get(i))
                     .and_then(|tab| tab.update(cx, |tab, cx| tab.file_toolbar(cx))),
             )
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod tests {
+    extern crate gpui_kit as gpui;
+    use super::*;
+    use core::prelude::v1::test;
+    use gpui::{base::test_support::find, component::Root};
+
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(350));
+        cx.run_until_parked();
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+    }
+
+    fn mount(cx: &mut gpui::TestAppContext) -> (Entity<Review>, &mut gpui::VisualTestContext) {
+        cx.update(gpui::component::init);
+        cx.update(crate::ui::init);
+        let mut review = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Review::new(PathBuf::new(), 100, None, w, cx));
+            review = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let review = review.unwrap();
+        cx.update(|w, cx| {
+            review.update(cx, |s, cx| {
+                s.welcome = false;
+                s.repo = Repository::new("demo");
+                s.recent_projects = (0..20)
+                    .map(|i| PathBuf::from(format!("{}project-{i}", "long-directory/".repeat(16))))
+                    .collect();
+                s.focus.focus(w, cx);
+                cx.notify();
+            })
+        });
+        settle(cx);
+        (review, cx)
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, name: &'static str) {
+        let point = cx.update(|w, _| find(w, &[], &name.into()).unwrap().bounds().center());
+        cx.simulate_click(point, Default::default());
+        settle(cx);
+    }
+
+    #[gpui::test]
+    fn hamburger_opens_a_popup_and_restores_focus(cx: &mut gpui::TestAppContext) {
+        let (review, cx) = mount(cx);
+        for by_keyboard in [false, true] {
+            if by_keyboard {
+                cx.simulate_keystrokes("alt-\\");
+                settle(cx);
+            } else {
+                click(cx, "main-menu");
+            }
+            for (key, section) in [
+                (None, MainMenuSection::Navigate),
+                (Some("down down"), MainMenuSection::Navigate),
+                (Some("right"), MainMenuSection::Git),
+                (Some("left"), MainMenuSection::Navigate),
+            ] {
+                if let Some(key) = key {
+                    cx.simulate_keystrokes(key);
+                    settle(cx);
+                }
+                cx.update(|w, cx| {
+                    assert!(review.read(cx).main_menu_popup == Some(section));
+                    let popup = find(w, &[], &"popup-menu".into()).unwrap();
+                    assert!(popup.visible());
+                    let first_enabled = if section == MainMenuSection::Navigate {
+                        3usize
+                    } else {
+                        0
+                    };
+                    assert_eq!(
+                        find(w, popup.path(), &first_enabled.into())
+                            .unwrap()
+                            .selected(),
+                        Some(true)
+                    );
+                });
+            }
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            cx.update(|w, cx| {
+                assert!(review.read(cx).main_menu_popup.is_none());
+                assert!(review.read(cx).focus.is_focused(w));
+                assert!(find(w, &[], &"popup-menu".into()).is_none());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn project_picker_limits_long_paths_and_welcome_keeps_rows_full_height(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (review, cx) = mount(cx);
+        click(cx, "project-menu");
+        cx.simulate_keystrokes("alt-\\");
+        settle(cx);
+        assert!(review.read_with(cx, |s, _| s.main_menu_popup.is_none()));
+        for width in [1280., 760.] {
+            cx.simulate_resize(size(px(width), px(width * 0.7)));
+            settle(cx);
+            cx.update(|w, _| {
+                let popup = find(w, &[], &"popup-menu".into()).unwrap();
+                assert!(popup.bounds().right() <= w.viewport_size().width);
+                assert!(popup.bounds().size.height <= w.viewport_size().height * 0.75 + px(2.));
+                assert!(popup.bounds().size.width > px(360.));
+            });
+        }
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.update(|_, cx| {
+            review.update(cx, |s, cx| {
+                s.welcome = true;
+                cx.notify();
+            })
+        });
+        settle(cx);
+        review.read_with(cx, |s, _| {
+            let scroll = &s.recent_projects_scroll;
+            assert!(scroll.max_offset().y > px(0.));
+            assert_eq!(scroll.max_offset().x, px(0.));
+            assert_eq!(scroll.bounds_for_item(0).unwrap().size.height, px(52.));
+        });
     }
 }

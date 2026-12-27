@@ -40,6 +40,7 @@ mod project_navigation;
 pub(crate) mod project_roots;
 mod push_remote;
 mod quick_file;
+mod recent_projects;
 mod reference_checkout;
 mod reflog;
 mod remote;
@@ -153,7 +154,6 @@ pub struct Review {
     project_roots: Entity<project_roots::ProjectRoots>,
     main_menu_unshallow: Option<Repository>,
     main_menu_focus: FocusHandle,
-    main_menu_expanded: bool,
     main_menu_popup: Option<chrome::MainMenuSection>,
     main_menu_origin: Option<FocusHandle>,
     shallow_startup: unshallow_notice::Startup,
@@ -161,6 +161,7 @@ pub struct Review {
     welcome: bool,
     ui_chinese: bool,
     recent_projects: Vec<PathBuf>,
+    recent_projects_scroll: ScrollHandle,
     recent_recorded: bool,
     snapshot: Option<Snapshot>,
     log: log_display::Display,
@@ -372,13 +373,13 @@ impl Review {
             welcome: path.as_os_str().is_empty(),
             ui_chinese: i18n::is_chinese(),
             recent_projects: plico::recent_projects::load(),
+            recent_projects_scroll: ScrollHandle::new(),
             recent_recorded: false,
             repo: Repository::new(path.clone()),
             project_roots_subscription: None,
             project_roots: cx.new(|cx| project_roots::ProjectRoots::open(path.clone(), cx)),
             main_menu_unshallow: None,
             main_menu_focus: cx.focus_handle(),
-            main_menu_expanded: false,
             main_menu_popup: None,
             main_menu_origin: None,
             shallow_startup: Default::default(),
@@ -752,46 +753,151 @@ impl Render for Review {
             return v_flex()
                 .size_full()
                 .bg(rgb(crate::ui_theme::palette(cx).panel))
-                .when_some(self.startup_frame(), |v, (probe, frame)| v.on_prepaint(move |_, _, _| probe.record(frame)))
-                .text_color(rgb(crate::ui_theme::palette(cx).foreground)).text_size(cx.theme().font_size).font_family(cx.theme().font_family.clone())
+                .when_some(self.startup_frame(), |v, (probe, frame)| {
+                    v.on_prepaint(move |_, _, _| probe.record(frame))
+                })
+                .text_color(rgb(crate::ui_theme::palette(cx).foreground))
+                .text_size(cx.theme().font_size)
+                .font_family(cx.theme().font_family.clone())
                 .track_focus(&self.focus)
                 .key_context("Review")
                 .on_action(cx.listener(|s, _: &Open, w, cx| s.open(w, cx)))
                 .on_action(cx.listener(|s, _: &OpenSettings, w, cx| s.open_settings(w, cx)))
-            .on_action(cx.listener(|s, _: &CreateBranch, w, cx| s.new_branch_dialog("HEAD".into(),w,cx)))
-                .on_action(cx.listener(|s, _: &Back, _, cx| { s.close_settings(cx); cx.notify(); }))
-                .child(TitleBar::new().bg(rgb(crate::ui_theme::palette(cx).panel)).border_color(rgb(crate::ui_theme::palette(cx).panel)).child(
-                    h_flex().w_full().px_2().gap_2().items_center().child(gpui_kit::img(crate::assets::APP_ICON).size(px(20.))).child("Plico").child(div().flex_1())
-                        .child(titlebar_button("welcome-settings").ghost().small().icon(jb_icon("settings_dark.svg").size(px(14.))).icon_size(px(14.))
-                            .tooltip(crate::keymap::hint(t("Settings"), "Review", &OpenSettings, cx)).accessibility_label(t("Settings"))
-                            .on_click(cx.listener(|s, _, w, cx| { s.open_settings(w, cx); })))))
-                .child(h_flex().flex_1().min_h_0().items_stretch()
-                    .child(v_flex().w(px(220.)).h_full().p_4().gap_4().border_r_1().border_color(rgb(crate::ui_theme::palette(cx).border))
-                        .child(h_flex().gap_2().items_center().child(gpui_kit::img(crate::assets::APP_ICON).size(px(32.))).child(div().text_size(px(16.)).child("Plico")))
-                        .child(div().text_color(rgb(crate::ui_theme::palette(cx).muted)).child(env!("CARGO_PKG_VERSION")))
-                        .child(div().px_3().py_2().rounded(px(6.)).bg(rgb(crate::ui_theme::palette(cx).selection)).child(t("Projects"))))
-                    .child(v_flex().flex_1().h_full().min_w_0().p_4().gap_3()
-                        .child(h_flex().h(px(40.)).gap_2().flex_shrink_0().border_b_1().border_color(rgb(crate::ui_theme::palette(cx).border)).child(div().flex_1().child(t("Recent Projects")))
-                            .child(Button::new("init-repository").label(t("Create Git Repository…")).disabled(self.operation.busy()).on_click(cx.listener(|s,_,w,cx|s.open_init(w,cx))))
-                            .child(Button::new("clone-repository").label(t("Clone Repository…")).disabled(self.operation.busy()).on_click(cx.listener(|s,_,w,cx|s.open_clone(w,cx))))
-                            .child(Button::new("open-repository").label(t("Open Repository…")).on_click(cx.listener(|s, _, w, cx| s.open(w, cx)))))
-                        .when(self.recent_projects.is_empty(), |v| v.child(div().text_color(rgb(crate::ui_theme::palette(cx).muted)).child(t("Browse history. Review changes."))))
-                        .when_some(self.error.clone().or_else(|| self.update_diagnostic.clone()).or_else(|| self.sequence_diagnostic.clone()), |v, error| v.child(div().text_color(rgb(crate::ui_theme::palette(cx).error)).child(error)))
-                        .child(v_flex().id("recent-projects-list").flex_1().min_h_0().overflow_y_scroll().children(self.recent_projects.iter().enumerate().map(|(i, path)| {
-                            let open = path.clone(); let remove = path.clone();
-                            h_flex().id(("recent-project", i)).w_full().min_w_0().p_3().gap_3().rounded(px(6.)).hover(|s| s.bg(rgb(crate::ui_theme::palette(cx).hover)))
-                                .child(project_avatar(path, 24.))
-                                .child(Button::new(("open-recent", i)).ghost().flex_1().min_w_0().h(px(50.))
-                                    .child(v_flex().w_full().items_start().min_w_0()
-                                        .child(div().truncate().child(path.file_name().unwrap_or_default().to_string_lossy().into_owned()))
-                                        .child(div().text_size(px(12.)).text_color(rgb(crate::ui_theme::palette(cx).muted)).truncate().child(path.to_string_lossy().trim_start_matches("\\\\?\\").to_owned())))
-                                    .on_click(cx.listener(move |s, _, w, cx| s.choose_project_window(open.clone(), w, cx))))
-                                .child(Button::new(("remove-recent", i)).ghost().small().icon(jb_icon("closeSmall.svg")).tooltip(t("Remove from Recent Projects"))
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        match plico::recent_projects::remove(&remove) { Ok(paths) => s.recent_projects = paths, Err(e) => s.error = Some(e.to_string()) }
-                                        cx.notify();
-                                    })))
-                        })))))
+                .on_action(cx.listener(|s, _: &CreateBranch, w, cx| {
+                    s.new_branch_dialog("HEAD".into(), w, cx)
+                }))
+                .on_action(cx.listener(|s, _: &Back, _, cx| {
+                    s.close_settings(cx);
+                    cx.notify();
+                }))
+                .child(
+                    TitleBar::new()
+                        .bg(rgb(crate::ui_theme::palette(cx).panel))
+                        .border_color(rgb(crate::ui_theme::palette(cx).panel))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .px_2()
+                                .gap_2()
+                                .items_center()
+                                .child(gpui_kit::img(crate::assets::APP_ICON).size(px(20.)))
+                                .child("Plico")
+                                .child(div().flex_1())
+                                .child(
+                                    titlebar_button("welcome-settings")
+                                        .ghost()
+                                        .small()
+                                        .icon(jb_icon("settings_dark.svg").size(px(14.)))
+                                        .icon_size(px(14.))
+                                        .tooltip(crate::keymap::hint(
+                                            t("Settings"),
+                                            "Review",
+                                            &OpenSettings,
+                                            cx,
+                                        ))
+                                        .accessibility_label(t("Settings"))
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            s.open_settings(w, cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .items_stretch()
+                        .child(
+                            v_flex()
+                                .w(px(220.))
+                                .h_full()
+                                .p_4()
+                                .gap_4()
+                                .border_r_1()
+                                .border_color(rgb(crate::ui_theme::palette(cx).border))
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(gpui_kit::img(crate::assets::APP_ICON).size(px(32.)))
+                                        .child(div().text_size(px(16.)).child("Plico")),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(rgb(crate::ui_theme::palette(cx).muted))
+                                        .child(env!("CARGO_PKG_VERSION")),
+                                )
+                                .child(
+                                    div()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded(px(6.))
+                                        .bg(rgb(crate::ui_theme::palette(cx).selection))
+                                        .child(t("Projects")),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .h_full()
+                                .min_w_0()
+                                .min_h_0()
+                                .px(px(13.))
+                                .py(px(12.))
+                                .gap(px(10.))
+                                .child(
+                                    h_flex()
+                                        .h(px(40.))
+                                        .gap_2()
+                                        .flex_shrink_0()
+                                        .border_b_1()
+                                        .border_color(rgb(crate::ui_theme::palette(cx).border))
+                                        .child(div().flex_1().child(t("Recent Projects")))
+                                        .child(
+                                            Button::new("init-repository")
+                                                .label(t("Create Git Repository…"))
+                                                .disabled(self.operation.busy())
+                                                .on_click(
+                                                    cx.listener(|s, _, w, cx| s.open_init(w, cx)),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new("clone-repository")
+                                                .label(t("Clone Repository…"))
+                                                .disabled(self.operation.busy())
+                                                .on_click(
+                                                    cx.listener(|s, _, w, cx| s.open_clone(w, cx)),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new("open-repository")
+                                                .label(t("Open Repository…"))
+                                                .on_click(cx.listener(|s, _, w, cx| s.open(w, cx))),
+                                        ),
+                                )
+                                .when(self.recent_projects.is_empty(), |v| {
+                                    v.child(
+                                        div()
+                                            .text_color(rgb(crate::ui_theme::palette(cx).muted))
+                                            .child(t("Browse history. Review changes.")),
+                                    )
+                                })
+                                .when_some(
+                                    self.error
+                                        .clone()
+                                        .or_else(|| self.update_diagnostic.clone())
+                                        .or_else(|| self.sequence_diagnostic.clone()),
+                                    |v, error| {
+                                        v.child(
+                                            div()
+                                                .text_color(rgb(crate::ui_theme::palette(cx).error))
+                                                .child(error),
+                                        )
+                                    },
+                                )
+                                .child(self.recent_project_list(cx)),
+                        ),
+                )
                 .into_any_element();
         }
 
@@ -813,15 +919,9 @@ impl Render for Review {
                     cx.stop_propagation();
                     return;
                 }
-                if s.main_menu_expanded
-                    && s.main_menu_popup.is_none()
-                    && (event.position.y > px(40.) || event.position.x > px(240.))
-                {
-                    s.close_main_menu(cx);
-                }
                 if let MouseButton::Navigate(direction) = event.button {
                     let forward = direction == NavigationDirection::Forward;
-                    if !s.main_menu_expanded && s.can_review_navigate_in(forward, w, cx) {
+                    if s.main_menu_popup.is_none() && s.can_review_navigate_in(forward, w, cx) {
                         s.review_navigate(forward, w, cx);
                         cx.stop_propagation();
                     }
@@ -833,6 +933,7 @@ impl Render for Review {
             }))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.open(w, cx)))
             .on_action(cx.listener(|s, _: &OpenSettings, w, cx| s.open_settings(w, cx)))
+            .on_action(cx.listener(|s, _: &ShowMainMenu, w, cx| s.show_main_menu(w, cx)))
             .on_action(cx.listener(|s, _: &GoToDefinition, w, cx| {
                 s.dismiss_definition(cx);
                 s.go_to_definition(None, w, cx);
@@ -873,7 +974,7 @@ impl Render for Review {
                 if s.dismiss_definition(cx) || s.cancel_tool_drag(w, cx) {
                     return;
                 }
-                if s.main_menu_expanded {
+                if s.main_menu_popup.is_some() {
                     s.close_main_menu(cx);
                     return;
                 }

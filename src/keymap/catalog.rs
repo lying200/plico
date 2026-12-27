@@ -30,6 +30,7 @@ pub(super) fn build(cx: &App) -> Catalog {
     group!("Review",
         main::Open => ("Open Project", "打开项目") "ctrl-o";
         main::OpenSettings => ("Settings", "设置") "ctrl-alt-s";
+        main::ShowMainMenu => ("Main Menu", "主菜单") "alt-\\";
         main::Refresh => ("Refresh", "刷新") "ctrl-f5";
         main::CreateBranch => ("New Branch", "新建分支") "ctrl-alt-n";
         main::ShowProject => ("Project", "项目文件树");

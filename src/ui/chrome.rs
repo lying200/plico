@@ -9,6 +9,27 @@ pub(super) enum MainMenuSection {
     Git,
 }
 
+fn titlebar_tool(id: &'static str, asset: &'static str, cx: &App) -> Button {
+    // Keep the 16 px artwork at its native size, inside a full toolbar target.
+    let tint = crate::ui_theme::color(cx, 0xced0d6, 0x6c707e);
+    let hover = crate::ui_theme::color(cx, 0x393b40, 0xdfe1e5);
+    titlebar_button(id)
+        .custom(ButtonCustomVariant::new(cx))
+        .group(id)
+        .p_0()
+        .w(px(34.))
+        .h(px(32.))
+        .flex_shrink_0()
+        .child(
+            h_flex()
+                .size(px(26.))
+                .justify_center()
+                .rounded(px(5.))
+                .group_hover(id, move |style| style.bg(rgb(hover)))
+                .child(jb_icon(asset).text_color(rgb(tint))),
+        )
+}
+
 impl Review {
     // Keyboard commands and menu clicks share the same guarded entry points.
     pub(super) fn invoke_git_command(
@@ -352,13 +373,7 @@ impl Review {
             )
             .child(self.main_menu(cx));
         if self.main_menu_popup.is_some() {
-            return toolbar.child(div().flex_1()).child(
-                h_flex()
-                    .gap_2()
-                    .opacity(0.5)
-                    .child(self.search_title_button(cx))
-                    .child(self.settings_title_button(cx)),
-            );
+            return toolbar.child(div().flex_1()).child(self.titlebar_tools(cx));
         }
         toolbar
             .child(self.project_menu(cx))
@@ -504,15 +519,11 @@ impl Review {
                 )
             })
             .child(div().flex_1())
-            .child(self.search_title_button(cx))
-            .child(self.settings_title_button(cx))
+            .child(self.titlebar_tools(cx))
     }
 
-    fn search_title_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        titlebar_button("title-search")
-            .ghost()
-            .icon(jb_icon("search_dark.svg"))
-            .icon_size(px(20.))
+    fn titlebar_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let search = titlebar_tool("title-search", "search_dark.svg", cx)
             .tooltip(crate::keymap::hint(
                 t("Search Everywhere"),
                 "Review",
@@ -521,14 +532,8 @@ impl Review {
             ))
             .accessibility_label(t("Search Everywhere"))
             .disabled(self.settings_open)
-            .on_click(cx.listener(|s, _, w, cx| s.open_search(true, w, cx)))
-    }
-
-    fn settings_title_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        titlebar_button("settings")
-            .ghost()
-            .icon(jb_icon("settings_dark.svg"))
-            .icon_size(px(20.))
+            .on_click(cx.listener(|s, _, w, cx| s.open_search(true, w, cx)));
+        let settings = titlebar_tool("settings", "settings_dark.svg", cx)
             .tooltip(crate::keymap::hint(
                 t("Settings"),
                 "Review",
@@ -536,7 +541,12 @@ impl Review {
                 cx,
             ))
             .accessibility_label(t("Settings"))
-            .on_click(cx.listener(|s, _, w, cx| s.open_settings(w, cx)))
+            .on_click(cx.listener(|s, _, w, cx| s.open_settings(w, cx)));
+        h_flex()
+            .flex_shrink_0()
+            .when(self.main_menu_popup.is_some(), |row| row.opacity(0.5))
+            .child(search)
+            .child(settings)
     }
     pub(super) fn left_tool_windows(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(view) = &self.project_view {
@@ -906,6 +916,30 @@ mod tests {
         let point = cx.update(|w, _| find(w, &[], &name.into()).unwrap().bounds().center());
         cx.simulate_click(point, Default::default());
         settle(cx);
+    }
+
+    #[gpui::test]
+    fn titlebar_tools_keep_full_targets_and_open_their_own_dialogs(cx: &mut gpui::TestAppContext) {
+        let (review, cx) = mount(cx);
+        cx.update(|w, _| {
+            let search = find(w, &[], &"title-search".into()).unwrap().bounds();
+            let settings = find(w, &[], &"settings".into()).unwrap().bounds();
+            assert_eq!(search.size, size(px(34.), px(32.)));
+            assert_eq!(settings.size, search.size);
+            assert_eq!(settings.center() - search.center(), point(px(34.), px(0.)));
+        });
+        click(cx, "title-search");
+        cx.update(|w, cx| {
+            assert!(w.has_active_dialog(cx));
+            assert!(!review.read(cx).settings_open);
+        });
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        click(cx, "settings");
+        assert!(review.read_with(cx, |s, _| s.settings_open));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!review.read_with(cx, |s, _| s.settings_open));
     }
 
     #[gpui::test]

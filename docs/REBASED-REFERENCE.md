@@ -2,6 +2,23 @@
 
 ## Islands 主窗口布局与 Git Log 浏览
 
+**右侧搜索与设置**。Windows Rebased 1.1.20、深色、150% DPI，独立桌面、干净的
+NavReview main@88c00f30 和本地裸库。见 `artifacts/nav-latency/icons/rebased/` 中
+header.png、geometry.txt、两组 hover、tooltip、main 及 search-panel、settings-popup、restored 截图。
+搜索打开后文本框获焦，齿轮打开八项菜单，Esc 返回项目树。两个图标各 16×16，居中于 34×32 的按钮，
+中心相距 34。核对下述 ce76b45 的 platform/icons/src/expui/general/{search,settings}.svg、
+headertoolbar/MainToolbar.kt、ActionButton.java、SettingsEntryPointAction.java。
+图形、边距、最小命中尺寸分别设置。Plico 在 src/ui/chrome.rs 保留现有搜索和直接进入设置的操作，
+只对齐这两个按钮的视觉尺寸与布局，暂不引入 IDE 更新、插件等菜单。参考端浅色和通知角标未验证。
+
+同一 NavReview 的 Plico 对照见 `artifacts/nav-latency/icons/compare.html` 和
+`plico/{r1,r3-dark,r3-light}/` 的 baseline、search-hover、settings-hover、search-open、
+settings-open、edge-search、edge-settings 和 restored。Windows 150% DPI、应用 100% 下，
+原图标画布为 20，搜索和齿轮的深色可见轮廓分别为 24×24、26×28 物理像素。
+改为 16 后实测 18×18、20×22，中心距 51 物理像素，与参考深色相符。
+两主题均用 26×26 逻辑像素的悬停底色，外层 34×32。点中心或底色外的按钮边缘都能打开
+文件搜索或外观设置，搜索输入框获焦，Esc 恢复主窗。未复测其他缩放比例。
+
 Windows Rebased 1.1.20（262.10968.SNAPSHOT），150% 独立桌面、深色英文，1398×998 逻辑像素。
 沿用下节 TreeReview 的单提交和未跟踪 zed 目录，无写操作。`artifacts/shell-islands/ref/` 中
 shell0 是项目树打开时，shell1 是隐藏项目树后的空选择，shell2 是选中提交，shell3 点选文件，

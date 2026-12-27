@@ -61,6 +61,8 @@ pub struct Hit {
 pub struct Results {
     pub hits: Vec<Hit>,
     pub files: Vec<FileMatch>,
+    /// Declaration lookups need only source paths, not matching lines or previews.
+    definition_paths: Vec<PathBuf>,
     pub line: Option<usize>,
     pub truncated: bool,
     pub skipped: usize,
@@ -465,6 +467,16 @@ impl<F: Fn(&Path)> Scan<'_, F> {
             return Ok(());
         };
         let text = text.trim_start_matches('\u{feff}');
+        if self.options.definitions {
+            if definitions::contains_symbol(pattern, text, self.cancel) {
+                if self.results.definition_paths.len() == ROWS {
+                    self.results.truncated = true;
+                } else {
+                    self.results.definition_paths.push(relative.to_owned());
+                }
+            }
+            return Ok(());
+        }
         let mut offset = 0;
         for (line, raw) in text.split_inclusive('\n').enumerate() {
             let begin = offset;

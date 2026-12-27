@@ -203,6 +203,9 @@ pub struct Editing {
 impl EventEmitter<Saved> for Editing {}
 impl EventEmitter<Reloaded> for Editing {}
 impl Editing {
+    pub(crate) fn path_in(&self, root: &Path) -> Option<&Path> {
+        (self.root == root).then_some(&self.path)
+    }
     pub(crate) fn draft_path(&self, root: &Path, cx: &App) -> Option<&Path> {
         (self.root == root && self.pending(cx)).then_some(&self.path)
     }

@@ -429,6 +429,23 @@ impl Project {
         Ok(Page { entries, next })
     }
 
+    /// Check an explicit import without reading excluded content. Resolve
+    /// every component with the same link checks as a subsequent read.
+    pub fn is_source_file(&self, relative: &Path, cancel: &Cancel) -> Result<bool> {
+        match self.resolve(relative, cancel) {
+            Ok(path) => Ok(fs::symlink_metadata(path)?.is_file()),
+            Err(Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn read(&self, relative: &Path, cancel: &Cancel) -> Result<Content> {
         let mut bytes = self.read_bytes(relative, cancel)?;
         if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {

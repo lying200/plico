@@ -31,6 +31,22 @@ counted = 0
 deadline = time.monotonic() + (8 if counting else 30)
 
 
+def contains_symbol(text):
+    # Keep in sync with definitions::contains_symbol. Python's \w excludes
+    # combining marks and connector punctuation, unlike the host regex.
+    import unicodedata
+
+    def part(c):
+        return (c.isalnum() or c in "_$\u200c\u200d" or
+                not c.isascii() and unicodedata.category(c) in ("Mn", "Mc", "Me", "Pc"))
+
+    for found in pattern.finditer(text):
+        start, end = found.span()
+        if (not start or not part(text[start - 1])) and (end == len(text) or not part(text[end])):
+            return True
+    return False
+
+
 def context(text, begin, end):
     def clip(start, stop):
         row = text[start:min(stop, start + columns)].rstrip("\r")
@@ -119,6 +135,12 @@ with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as 
                 continue
             except OSError:
                 skipped += 1
+                continue
+            if definitions:
+                if contains_symbol(text):
+                    hits.append(path)
+                    if len(hits) > rows:
+                        break
                 continue
             offset = 0
             line = 0

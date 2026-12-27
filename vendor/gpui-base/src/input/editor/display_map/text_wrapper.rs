@@ -35,6 +35,11 @@ fn measured_wrap_boundaries(
     wrapping_indent: WrappingIndent,
     mut measure: impl FnMut(&str) -> Pixels,
 ) -> Vec<gpui::Boundary> {
+    // Most source lines fit. Shape them once with the same tab/font metrics
+    // as painting. Keep bounded prefix probes for long lines and pastes.
+    if text.is_empty() || (text.len() <= 512 && measure(text) <= width) {
+        return Vec::new();
+    }
     let indent = if wrapping_indent == WrappingIndent::Same {
         text.chars()
             .take_while(|&c| c == ' ' || c == '\t')
@@ -230,6 +235,23 @@ pub(crate) struct TextWrapper {
 
     inline_metrics: Rc<[(Range<usize>, Pixels)]>,
     _initialized: bool,
+}
+
+// Switching between a caller and its declaration may recreate both editors.
+// Keep at most two small, immutable layout snapshots. Never retain an editor,
+// parser or selection, and compare actual content, not a path or timestamp.
+#[derive(Default)]
+struct RecentWraps(Vec<WrapSnapshot>);
+impl gpui::Global for RecentWraps {}
+
+struct WrapSnapshot {
+    text: Box<str>,
+    font: Font,
+    font_size: Pixels,
+    width: Pixels,
+    indent: WrappingIndent,
+    tab_size: usize,
+    lines: SumTree<LineItem>,
 }
 
 #[allow(unused)]
@@ -627,7 +649,47 @@ impl TextWrapper {
     ///
     /// If the `text` is the same as the current text, do nothing.
     fn update_all(&mut self, text: &Rope, cx: &mut App) {
+        // A single full rebuild follows initial layout or a change of metrics.
+        // Keystrokes still use the incremental update path. Inline elements
+        // have their own geometry and cannot reuse a plain text snapshot.
+        let Some(width) = self.wrap_width.filter(|w| {
+            *w > px(0.)
+                && self.inline_metrics.is_empty()
+                && (8 * 1024..=256 * 1024).contains(&text.len())
+        }) else {
+            return self.update(text, &(0..text.len()), text, cx);
+        };
+        let source = text.to_string().into_boxed_str();
+        if let Some(hit) = cx.try_global::<RecentWraps>().and_then(|cache| {
+            cache.0.iter().find(|s| {
+                s.width == width
+                    && s.font_size == self.font_size
+                    && s.font == self.font
+                    && s.indent == self.wrapping_indent
+                    && s.tab_size == self.tab_size
+                    && s.text == source
+            })
+        }) {
+            self.text = text.clone();
+            self.lines = hit.lines.clone();
+            return;
+        }
         self.update(text, &(0..text.len()), &text, cx);
+        if self.len() <= 8192 {
+            let recent = &mut cx.default_global::<RecentWraps>().0;
+            if recent.len() == 2 {
+                recent.remove(0);
+            }
+            recent.push(WrapSnapshot {
+                text: source,
+                font: self.font.clone(),
+                font_size: self.font_size,
+                width,
+                indent: self.wrapping_indent,
+                tab_size: self.tab_size,
+                lines: self.lines.clone(),
+            });
+        }
     }
 
     /// Return display point (with soft wrap) from the given byte offset in the text.

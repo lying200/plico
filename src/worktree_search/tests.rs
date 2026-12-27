@@ -195,6 +195,93 @@ fn bounds_binary_long_lines_and_dense_matches() {
 }
 
 #[test]
+fn definition_candidates_bound_files_not_lines_or_substrings() {
+    let f = Fixture::new();
+    let cancel = Cancel::default();
+    let mut options = Options::default().mask("*.js").unwrap();
+    options.case_sensitive = true;
+    f.write("crowded.js", "audit();\r\n".repeat(ROWS + 5));
+    f.write("last.js", "function audit() {}");
+    f.write(
+        "ignore.js",
+        "Audit audit$ $audit _audit audit1 词audit audit名 audit\u{301}",
+    );
+    f.write("ignore.py", "audit");
+    let (mut paths, truncated, skipped) =
+        definitions::working_candidates(&f.0, "audit", &options, &cancel).unwrap();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [PathBuf::from("crowded.js"), PathBuf::from("last.js")]
+    );
+    assert!(!truncated);
+    assert_eq!(skipped, 0);
+
+    // Text search still returns matching lines, with previews and its own cap.
+    let text = search_with(&f.0, "audit", "", &options, &cancel).unwrap();
+    assert!(text.truncated);
+    assert_eq!(text.hits.len(), ROWS);
+    assert!(!text.hits[0].context.is_empty());
+    assert!(text.definition_paths.is_empty());
+}
+
+#[test]
+fn definition_candidates_accept_literal_unicode_and_dollar_identifiers() {
+    let f = Fixture::new();
+    f.write("target.js", "\u{feff}$查找()\n计算(1); $();");
+    f.write("other.js", "$查找2 名$查找 计算$ $计算 计算器 每次计算 $$");
+    let mut options = Options::default();
+    options.words = true;
+    options.regex = true;
+    for symbol in ["$查找", "计算", "$"] {
+        let found = definitions::working_candidates(&f.0, symbol, &options, &Cancel::default());
+        assert_eq!(found.unwrap(), (vec![PathBuf::from("target.js")], false, 0));
+    }
+}
+
+#[test]
+fn definition_candidates_preserve_file_limit_and_cancellation() {
+    let f = Fixture::new();
+    let cancel = Cancel::default();
+    let mut options = Options::default();
+    options.definitions = true;
+    for index in 0..ROWS {
+        f.write(&format!("{index}.js"), "audit()");
+    }
+    let find = || search_with(&f.0, "audit", "", &options, &cancel).unwrap();
+    let exact = find();
+    assert_eq!(exact.definition_paths.len(), ROWS);
+    assert!(exact.hits.is_empty() && !exact.truncated);
+    f.write("overflow.js", "audit()");
+    let overflow = find();
+    assert_eq!(overflow.definition_paths.len(), ROWS);
+    assert!(overflow.truncated);
+    assert!(
+        scan_with(&f.0, "audit", &options, Scope::Text(""), &cancel, |path| {
+            if path.is_file() {
+                cancel.cancel();
+            }
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn definition_explicit_types_respect_scope_without_searching_dependencies() {
+    let f = Fixture::new();
+    let path = Path::new("node_modules/@types/node/fs.d.ts");
+    f.write(path.to_str().unwrap(), "declare function cpSync();");
+    let allowed = || definitions::allows_explicit_type(&f.0, path).unwrap();
+    assert!(allowed());
+    let (paths, truncated, skipped) =
+        definitions::working_candidates(&f.0, "cpSync", &Options::default(), &Cancel::default())
+            .unwrap();
+    assert!(paths.is_empty() && !truncated && skipped == 0);
+    exclusions::save(&f.0, "*.d.ts").unwrap();
+    assert!(!allowed());
+}
+
+#[test]
 fn definition_candidates_report_unreadable_sources_only_in_scope() {
     let f = Fixture::new();
     let cancel = Cancel::default();

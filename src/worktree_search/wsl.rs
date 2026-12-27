@@ -124,7 +124,11 @@ pub(super) fn search(
                 .take(8 * 1024 * 1024)
                 .read_to_end(&mut bytes)
                 .map_err(|e| e.to_string())?;
-            decode(&bytes)
+            if options.definitions {
+                decode_definitions(&bytes)
+            } else {
+                decode(&bytes)
+            }
         },
     )
 }
@@ -214,6 +218,20 @@ pub(super) fn visit_names(
         .map_err(|e| e.to_string())?;
     count.trim().parse().map_err(|_| WSL_FAILED.into())
 }
+fn decode_definitions(output: &[u8]) -> Result<Results, String> {
+    let (paths, skipped): (Vec<String>, usize) =
+        serde_json::from_slice(output).map_err(|e| e.to_string())?;
+    if paths.len() > ROWS + 1 || paths.iter().any(|path| invalid_path(path)) {
+        return Err(WSL_FAILED.into());
+    }
+    Ok(Results {
+        truncated: paths.len() > ROWS,
+        definition_paths: paths.into_iter().take(ROWS).map(PathBuf::from).collect(),
+        skipped,
+        ..Default::default()
+    })
+}
+
 type Row = (
     String,
     usize,
@@ -298,6 +316,23 @@ mod tests {
         assert_eq!(found.files[0].path, Path::new("src/demo"));
         for malformed in ["../demo\0\x000", "x/.git/demo\0\x000", "demo\0", "demo"] {
             assert!(read(malformed.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn definition_paths_are_bounded_validated_and_have_no_previews() {
+        let paths = (0..=ROWS)
+            .map(|i| format!("中文/{i}.js"))
+            .collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&(paths, 3)).unwrap();
+        let result = decode_definitions(&bytes).unwrap();
+        assert!(result.truncated && result.hits.is_empty());
+        assert_eq!(result.definition_paths.len(), ROWS);
+        assert_eq!(result.definition_paths[0], Path::new("中文/0.js"));
+        assert_eq!(result.skipped, 3);
+        for bad in ["../escape", "/root", "src/.git/config", "C:stream", ""] {
+            let data = serde_json::to_vec(&(vec![bad], 0)).unwrap();
+            assert!(decode_definitions(&data).is_err());
         }
     }
 

@@ -16992,3 +16992,75 @@ Plico 的 vendor/gpui-component/src/menu/popup_menu.rs 应在边界重新找可�
 - 在 144 DPI 下，中文浅色的 `hyperFinalUI/{title,navigate,git-hover,esc,by-key,git-key}.png` 记录悬停提示、点击即展开首个下拉、悬停换组、Esc 退出及键盘入口和左右切换。Plico 只展示已实现的导航与 Git，不增加 File 占位。上下键回绕跳过禁用项，项目弹层内不抢占主菜单快捷键。焦点恢复见 `ui::chrome::tests`。中文深色下的方向键回绕、快捷键互斥和弹层打开后缩放主窗见 `hyperFinalEdges/{wrap,suppressed,open,reduced,expanded}.png`。
 - `hyperFinalUI/{welcome,welcome-hover,projects,longpath,small-projects,dismissed}.png` 覆盖 20 条最近项目、悬停移除入口、长路径、窄窗及关闭。欢迎页操作区固定，列表行高 52，溢出时显示竖向滑块。项目弹层保留当前分支和打开、克隆入口。超宽路径在滑块前省略，悬停可读完整路径，窄窗换行见 `hyperHover4/narrow.png`。弹层会盖住底下的编辑区，与参考一致，但只在主窗内按可用宽高布局。英文深色短列表、移除最近项、从欢迎页打开、切换项目时不留上个项目的详情见 `hyperShort8/{picker,removed,welcome-open,transition,switched}.png`。滚轮手感未验证。
 - 最终 10 项桌面专项通过（`popup-final.log`）。此前全量 252 项中有 1 项导航定位失败，运行期间系统时钟跳变，同一可执行文件单测重跑及最终专项均通过，原因未确定（`desktop.log`、`nav-rerun.log`）。
+
+## 多语言定义定位与用法
+
+Windows 原生 Rebased 1.1.20（262.10968.SNAPSHOT），英文深色、150% DPI，独立桌面和配置。
+截图和日志在 `artifacts/nav-latency/rebased/`。临时 NavReview 仓库 main@0b638174，干净，
+使用本地 bare remote。project.png、app.png 为从 Project 打开 app.js。在 square、相对导入
+format、node:fs 的 cpSync、同名和缺失函数以及声明处按 Ctrl+B，出现原地找不到声明的提示，
+焦点留在编辑区（local、relative、builtin、duplicate、missing、atdecl 的 -before.png 与 .png）。
+安装包将 JS 当作纯文本，不能从这个失败推断模块如何解析。
+
+example.png、xml-before.png 和 xml.png 记录从第 8 行的 item 跳到内嵌 DTD 第 3 行。
+再按 Ctrl+B 打开符号下方的用法表，标题为类型、名称和用法数，带 Project Files 范围。
+每行有文件、行号和片段，当前声明标 Current，第一处外部命中初选，方向键与 Enter 返回编辑器。
+见 xml-usages.png、xml-usages-popup.png、xml-selection.png 和 xml-enter.png。
+
+源码按 [Rebased ce76b45](https://github.com/detachhead/rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform/lang-impl/src/com/intellij)
+核对，未假定与安装包逐行一致。codeInsight/navigation/actions 下的 GotoDeclarationOrUsageHandler2.kt
+在当前光标分流声明、用法与原地提示，GotoDeclarationOnlyHandler2.kt 单个已解析目标直接导航，
+多目标弹出选择框，CtrlMouseHandler.kt 在上下文改变时取消旧查询。find/actions 下
+ShowUsagesAction.java 保留刷新时的选择，ShowUsagesTable.java 确认后导航到所选条目。
+Plico 在 src/definition.rs 和子模块内缩小检索范围，src/worktree_search 只取候选路径，
+src/ui/definition.rs 继续复用现有选择器、焦点检查与后退栈。按需解析，无完整 PSI 和 LSP，
+未明确绑定的名字不根据首个结果提前跳转。用法范围按实际支持标注，不假定整个项目已覆盖。
+与参考的差异包括 Plico 可按语法解析 JS 等文件，候选沿用现有小菜单。
+
+同一 NavReview main@0b638174 后续加入未跟踪的 zapp.go、Zapp.java、zapp.py、zapp.rs、zempty.xml。
+extended.png 及 go、java、python、rust、ts 对应的 -before.png 和 .png 记录各语言在 square 调用 Ctrl+B，保持原位并提示
+无声明，未实测参考端支持这些语言的跨模块跳转。external.xml 第 3 行 entry 可跳到 catalog.dtd
+第 2 行，反查可列两文件 4 行 6 项。单外部命中也显示列表，零外部命中留在原位提示，见
+dtd.png、dtd-references-popup.png、zsingle-popup.png、zempty.png。Plico 对确切模块导入按
+仓库内文件解析，未尝试模拟完整语言插件。
+
+在独立仓库 main@bac5f52c 用 Ctrl+G 定位 long.xml 的 480:1，Ctrl+点击标签 item 回到
+第 3 行第 11 列，焦点留在编辑器。见同目录 long-project、long-start、long-goto、
+long-line、long-tail、long-hover、long-ctrl 的 PNG 和 `artifacts/nav-latency/reference.md`。
+上游同一版本的 CtrlMouseHandler.kt 和 actions/GotoDeclarationAction.kt 将指针换算至内容坐标，
+排除行号区和虚拟空白。Plico 用 vendor/gpui-base/src/input/base/state.rs 的
+character_index_for_point 按固定视口判界，再从已平移的文本原点计算偏移。
+
+跨文件着色复用的对照为同一 external.xml 与 catalog.dtd 的 dtd-before、dtd、dtd-references 截图。
+详见 `artifacts/nav-latency/icons/highlight.md`。ce76b45 的 SingleLazyInstanceSyntaxHighlighterFactory
+可按语言复用无状态规则，LexerEditorHighlighter 的词法器和文本按编辑器隔离，EditorHighlighterCache
+校验文档和有效性。Plico 在 vendor/gpui-component/src/highlighter/highlighter.rs 只复用相同语法的
+不可变 Tree-sitter 查询。文件文本、解析器、语法树、注入和颜色结果仍然独立。
+
+Plico 的 `vendor/gpui-base/src/input/editor/display_map/text_wrapper.rs` 对短行用与绘制
+相同的字形测量判断能否整行容纳。回到原文件时，最多复用两份 8–256 KiB、至多 8192 行、
+没有行内控件的折行布局。仅存于进程内存，逐项比较全文、字体、字号、栏宽、缩进和制表宽度。
+与上游文档缓存的用途不同，这里不复用选区和光标，不建立项目索引。
+
+实测材料在 `artifacts/nav-latency/`。`matrix/projects.txt` 固定了 ripgrep、requests、Gin、
+Gson 和 Vue 版本，另用 Hyperframes ab2e93955。按 `matrix/more.tsv` 校验路径、声明行及候选集，
+见 `matrix/verified5/verified-timing.tsv`。两份 Node 类型声明各测十处调用，见
+`matrix/verified5/verified-types.tsv`。原项目没有可用的本地声明，点调用时提示来源；
+在有声明的独立样本中跳到 fs.d.ts，不把声明当作 Node 运行时源码。Go 按构建条件有两个
+合法目标时继续显示候选。具名导入的原名与别名指向同一个绑定，解构参数会遮蔽外层同名函数。
+
+Plico Release 原生窗口在同样的独立桌面下用可解析的项目代码验证。见 `native/` 下
+`r5-js-mouse/jump0.png`（第 37 行 Ctrl+点击，缺少类型声明时原地提示）、
+`r5-js-click/jump0.png`（第 72 行跳到第 36 行）、`r5-js-source/jump0.png`（跨文件第 23 行）、
+`r5-go-ambiguous/jump0.png`（仅列 binding 包的两个构建版本）。对已定位到视口末尾的
+代码，点击按编辑区实际内容定位。直达时复核光标可见并能响应方向键。
+计时包含窗口读取，未扣除采样开销。对照组采用会话首轮和重复跳转，未清系统缓存。
+
+同目录 `r5-js-import/jump0.png` 展示第 4 行 cpSync 导入对应的十个调用。
+`r5-js-reverse/{jump0,second,openSecond,back}.png` 记录在 copyDir 声明处按 Ctrl+B，
+出现四项调用，方向键选中第二项，Enter 跳到第 76 行再返回。与参考不同，
+选择器显示实际检索范围和列号，省略当前声明。长代码片段在菜单右边缘可能被裁切。
+用法范围限于当前文件的直接调用，JS/TS 可额外查已打开文件的直接相对具名导入。
+另见 `node25r5/tmp/{target0,back0}.png`，有类型声明时从第 37 行 Ctrl+点击，
+落在第 4573 行并成功返回。完整数据见 `artifacts/nav-latency/results.md`。
+冷启动文件缓存、跨屏、WSL 的端到端延迟及全仓用法未验证。

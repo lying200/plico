@@ -12,11 +12,33 @@ pub fn working_candidates(
 ) -> Result<(Vec<PathBuf>, bool, usize), String> {
     let mut options = options.clone();
     options.definitions = true;
+    // Search a literal identifier. A regex word boundary loses leading '$'.
+    options.words = false;
+    options.regex = false;
     let results = search_with(root, word, "", &options, cancel)?;
-    let mut paths: Vec<_> = results.hits.into_iter().map(|hit| hit.path).collect();
-    // Both scanners emit the matching lines of each file together.
-    paths.dedup();
-    Ok((paths, results.truncated, results.skipped))
+    Ok((results.definition_paths, results.truncated, results.skipped))
+}
+
+pub(super) fn contains_symbol(pattern: &Regex, text: &str, cancel: &Cancel) -> bool {
+    // Mirror scan.py. Include Unicode combining marks and JS identifier dollars.
+    let part = |c: char| c == '$' || c.is_alphanumeric() || regex_syntax::is_word_character(c);
+    for found in pattern.find_iter(text) {
+        if cancel.cancelled() {
+            return false;
+        }
+        if !text[..found.start()].chars().next_back().is_some_and(part)
+            && !text[found.end()..].chars().next().is_some_and(part)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Check the selected project scope for one known declaration path. Never
+/// enumerate dependencies or make them searchable through the normal scanner.
+pub fn allows_explicit_type(root: &Path, path: &Path) -> Result<bool, String> {
+    Ok(exclusions::Scopes::active(root, false)?.is_none_or(|scope| scope.matches(path)))
 }
 
 /// An editor can contain the first occurrence of a symbol in a file. Check

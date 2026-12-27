@@ -1030,6 +1030,14 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Unsaved Changes" => "未保存的更改",
         "Cannot find declaration to go to" => "找不到可跳转的声明",
         "Choose Declaration" => "选择声明",
+        "Node.js built-in module: no local declaration found" => {
+            "Node.js 内置模块，未找到本地类型声明"
+        }
+        "Calls in This File" => "当前文件中的调用",
+        "Calls in Open Files" => "已打开文件中的调用",
+        "Calls (partial results)" => "调用位置（部分结果）",
+        "No matching calls in this file" => "当前文件中没有匹配的调用",
+        "No matching calls in open files" => "已打开文件中没有匹配的调用",
         "Choose Declaration (partial results)" => "选择声明（部分结果）",
         "Too many possible declarations. Narrow the project search scope." => {
             "可能的声明过多，请缩小项目搜索范围。"

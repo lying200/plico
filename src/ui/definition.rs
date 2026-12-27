@@ -148,9 +148,16 @@ impl Review {
         else {
             return false;
         };
+        let mut open = lookup::Drafts::default();
         if request.scope == Scope::Working {
             for doc in self.documents.all() {
                 let doc = doc.read(cx);
+                if let Some(path) = doc.path_in(&request.root)
+                    && path != request.path
+                {
+                    std::sync::Arc::make_mut(&mut open)
+                        .insert(path.to_owned(), doc.editor.read(cx).text().clone());
+                }
                 if let Some(path) = doc.draft_path(&request.root, cx)
                     && path != request.path
                 {
@@ -166,7 +173,9 @@ impl Review {
         let origin = Origin {
             root: request.root.clone(),
             path: request.path.clone(),
-            drafts: request.drafts.clone(),
+            // Keep the exact text used by an open-file call search until
+            // the user picks a result, including originally clean files.
+            drafts: open.clone(),
             scope: request.scope.clone(),
             project: self.repo.path.clone(),
             generation,
@@ -191,7 +200,13 @@ impl Review {
         }));
         self.source_task = cx.spawn_in(window, async move |this, wx| {
             let result = wx
-                .background_spawn(async move { lookup::resolve(request, &token) })
+                .background_spawn(async move {
+                    if open.is_empty() {
+                        lookup::resolve(request, &token)
+                    } else {
+                        lookup::resolve_open(request, &token, &open)
+                    }
+                })
                 .await;
             let _ = this.update_in(wx, |s, w, cx| {
                 if s.definition.pending != Some(generation) {
@@ -222,7 +237,13 @@ impl Review {
     ) {
         let owner = cx.entity().downgrade();
         self.adjacent_position = origin.anchor + point(px(0.), px(18.));
-        let title = if matches.incomplete {
+        let title = if matches.usages {
+            match (matches.open_files, matches.incomplete) {
+                (false, false) => "Calls in This File",
+                (true, false) => "Calls in Open Files",
+                (_, true) => "Calls (partial results)",
+            }
+        } else if matches.incomplete {
             "Choose Declaration (partial results)"
         } else {
             "Choose Declaration"
@@ -234,14 +255,28 @@ impl Review {
                 .max_w(px(640.))
                 .max_h(px(320.))
                 .scrollable(true)
-                .item(PopupMenuItem::label(t(title)));
+                .item(PopupMenuItem::label(if matches.usages {
+                    format!("{}  ·  {}", t(title), matches.targets.len())
+                } else {
+                    t(title).to_string()
+                }));
             for target in matches.targets {
-                let label = format!(
-                    "{}    {}:{}",
-                    target.signature,
-                    target.path.display(),
-                    target.line + 1
-                );
+                let label = if matches.usages {
+                    format!(
+                        "{}:{}:{}    {}",
+                        target.path.display(),
+                        target.line + 1,
+                        target.column + 1,
+                        target.signature
+                    )
+                } else {
+                    format!(
+                        "{}    {}:{}",
+                        target.signature,
+                        target.path.display(),
+                        target.line + 1
+                    )
+                };
                 let owner = owner.clone();
                 let origin = origin.clone();
                 menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -306,6 +341,9 @@ impl Review {
                     self.definition_notice(origin.anchor, "Declaration changed. Try again.", cx);
                     return;
                 }
+            } else if origin.drafts.contains_key(&target.path) {
+                self.definition_notice(origin.anchor, "Declaration changed. Try again.", cx);
+                return;
             }
             self.open_project_file_unrecorded(origin.root, target.path, false, w, cx);
             if let Some(tab) = self.active_file_index().and_then(|i| self.file_tabs.get(i)) {

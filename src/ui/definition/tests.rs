@@ -157,6 +157,97 @@ fn editor_case(
 }
 
 #[gpui::test]
+fn ctrl_b_on_declaration_opens_calls_and_enter_visits_the_selected_call(
+    cx: &mut gpui::TestAppContext,
+) {
+    editor_case(cx, "calls", |cx, review, editor| {
+        cx.update(|w, cx| {
+            editor.update(cx, |e, cx| {
+                e.set_value(
+                    "fn local() {}\nfn main() {\n    local();\n    local();\n}\n",
+                    w,
+                    cx,
+                );
+                e.set_cursor_position(Position::new(0, 5), w, cx);
+            })
+        });
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let _ = w.draw(cx);
+            let menu = review
+                .read(cx)
+                .adjacent_menu
+                .as_ref()
+                .expect("calls picker");
+            assert!(menu.read(cx).focus_handle(cx).is_focused(w));
+            assert_eq!(editor.read(cx).cursor_position(), Position::new(0, 5));
+        });
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            assert!(review.read(cx).adjacent_menu.is_none());
+            assert_eq!(editor.read(cx).cursor_position(), Position::new(3, 4));
+            assert!(editor.read(cx).focus_handle(cx).is_focused(w));
+        });
+    });
+}
+
+#[gpui::test]
+fn ctrl_click_after_a_distant_line_jump_hits_visible_text(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    editor_case(cx, "tail", |cx, _, editor| {
+        let source = format!(
+            "fn local() {{}}\nfn main() {{\n{}    local();\n}}\n",
+            "// 跨文件排版验证 🦀\n".repeat(477)
+        );
+        let index = source[..source.rfind("local").unwrap() + 2]
+            .encode_utf16()
+            .count();
+        cx.update(|w, cx| editor.update(cx, |e, cx| e.set_value(source, w, cx)));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            editor.update(cx, |e, cx| {
+                e.set_cursor_position(Position::new(479, 0), w, cx)
+            });
+        });
+        // Resolve the caret jump first, then lay out its new visible rows.
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+        }
+        let hit = cx.update(|w, cx| {
+            editor.update(cx, |e, cx| {
+                let viewport = e.input_bounds();
+                let content = e.text_bounds().unwrap();
+                let hit = e
+                    .bounds_for_range(index..index + 1, content, w, cx)
+                    .unwrap()
+                    .center();
+                assert!(viewport.contains(&hit) && !content.contains(&hit));
+                assert_eq!(e.character_index_for_point(hit, w, cx), Some(index));
+                for x in [viewport.left() + px(1.), viewport.right() + px(1.)] {
+                    assert_eq!(e.character_index_for_point(point(x, hit.y), w, cx), None);
+                }
+                hit
+            })
+        });
+        let ctrl = gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        cx.simulate_mouse_down(hit, MouseButton::Left, ctrl);
+        cx.simulate_mouse_up(hit, MouseButton::Left, ctrl);
+        cx.run_until_parked();
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.cursor_position(), Position::new(0, 3))
+        });
+    });
+}
+
+#[gpui::test]
 fn key_jump_back_and_cancel_restore_the_original_editor(cx: &mut gpui::TestAppContext) {
     editor_case(cx, "focus", |cx, review, editor| {
         cx.simulate_keystrokes("ctrl-b");

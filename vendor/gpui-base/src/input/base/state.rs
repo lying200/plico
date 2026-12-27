@@ -4688,7 +4688,14 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let last_layout = self.last_layout.as_ref()?;
-        let line_point = self.last_bounds?.localize(&point)?;
+        // The viewport and its gutter stay fixed. Only the content origin moves
+        // with the text, so its translated bounds cannot be used for clipping.
+        if !self.input_bounds.contains(&point)
+            || point.x < self.input_bounds.left() + last_layout.line_number_width
+        {
+            return None;
+        }
+        let line_point = point - self.last_bounds?.origin;
 
         for (vi, line) in last_layout.lines.iter().enumerate() {
             let y_offset = last_layout.line_top(vi);

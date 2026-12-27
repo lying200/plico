@@ -1,4 +1,6 @@
 use super::*;
+mod bindings;
+
 fn query(file: &str, text: &str, needle: &str) -> Request {
     Request {
         root: PathBuf::new(),

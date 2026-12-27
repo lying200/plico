@@ -1,7 +1,11 @@
 //! Short-lived syntax queries over one editor snapshot and a bounded set of candidate files.
+mod direct;
 mod imports;
+mod javascript;
+mod packages;
 #[cfg(test)]
 mod tests;
+mod usages;
 use crate::project_view::file_language;
 use gpui_kit::component::Rope;
 use gpui_kit::component::highlighter::LanguageRegistry;
@@ -58,6 +62,60 @@ pub struct Matches {
     pub targets: Vec<Target>,
     pub choose: bool,
     pub incomplete: bool,
+    pub usages: bool,
+    pub open_files: bool,
+}
+
+fn resolved(
+    targets: Vec<Target>,
+    incomplete: bool,
+    force_choice: bool,
+) -> Result<Matches, &'static str> {
+    if targets.is_empty() {
+        return Err(if incomplete { FAILED } else { NONE });
+    }
+    Ok(Matches {
+        choose: incomplete || force_choice || targets.len() != 1,
+        incomplete,
+        targets,
+        usages: false,
+        open_files: false,
+    })
+}
+
+/// For already-resolved working-tree paths only. A missing path is different
+/// from a locked, excluded or linked path: only the former permits probing
+/// an alternative extension.
+fn read_candidate(
+    q: &Request,
+    project: &Project,
+    path: &Path,
+    cancel: &Cancel,
+) -> Result<Option<String>, &'static str> {
+    if cancel.cancelled() || q.scope != Scope::Working {
+        return Err(NONE);
+    }
+    if !q.drafts.contains_key(path) && !project.is_source_file(path, cancel).map_err(|_| FAILED)? {
+        return Ok(None);
+    }
+    if !worktree_search::definitions::allows_draft(&q.root, path, cancel).map_err(|_| FAILED)? {
+        return Err(FAILED);
+    }
+    let source = if let Some(draft) = q.drafts.get(path) {
+        if draft.len() > MAX_SOURCE {
+            return Err(LIMITED);
+        }
+        draft.to_string()
+    } else {
+        match project.read(path, cancel) {
+            Ok(Content::Text(text)) => text,
+            _ => return Err(FAILED),
+        }
+    };
+    if source.len() > MAX_SOURCE {
+        return Err(LIMITED);
+    }
+    Ok(Some(source))
 }
 
 fn family(language: &str) -> &str {
@@ -289,6 +347,25 @@ fn shadowed(mut node: Node<'_>, text: &str, word: &str) -> bool {
     false
 }
 
+fn target(path: &Path, text: &str, node: Node<'_>, name: Node<'_>, scoped: bool) -> Target {
+    let start = name.start_byte();
+    let col = name.start_position().column;
+    let signature = text[node.start_byte()..node.end_byte()]
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('{')
+        .trim_end();
+    Target {
+        scoped,
+        path: path.to_owned(),
+        line: name.start_position().row as u32,
+        column: text[start - col..start].chars().count() as u32,
+        signature: signature.chars().take(115).collect(),
+    }
+}
+
 fn scan(
     tree: &Tree,
     path: &Path,
@@ -308,22 +385,7 @@ fn scan(
             && text.get(name.byte_range()) == Some(word)
             && !name.is_error()
         {
-            let start = name.start_byte();
-            let col = name.start_position().column;
-            let signature = text[node.start_byte()..node.end_byte()]
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_end_matches('{')
-                .trim_end();
-            out.push(Target {
-                scoped: scoped(node, caller),
-                path: path.to_owned(),
-                line: name.start_position().row as u32,
-                column: text[start - col..start].chars().count() as u32,
-                signature: signature.chars().take(115).collect(),
-            });
+            out.push(target(path, text, node, name, scoped(node, caller)));
         }
         if cursor.goto_first_child() {
             continue;
@@ -414,12 +476,26 @@ fn preferred(path: &Path, imports: &[&str]) -> bool {
 }
 
 pub fn resolve(q: Request, cancel: &Cancel) -> Result<Matches, &'static str> {
+    resolve_open(q, cancel, &Drafts::default())
+}
+
+pub fn resolve_open(q: Request, cancel: &Cancel, open: &Drafts) -> Result<Matches, &'static str> {
     if cancel.cancelled() {
         return Err(NONE);
     }
     let lang = file_language(&q.path);
     let tree = parse(lang, &q.text).ok_or(NONE)?;
     let (node, word) = symbol(&tree, &q.text, q.offset).ok_or(NONE)?;
+    // Both identifiers in `import { original as local }` refer to this
+    // import. Resolve through its local binding even on the original name.
+    let word = if family(lang) == "javascript"
+        && let Some(spec) = node.parent().filter(|n| n.kind() == "import_specifier")
+        && let Some(local) = spec.child_by_field_name("alias")
+    {
+        &q.text[local.byte_range()]
+    } else {
+        word
+    };
     let prefix = q.text[..node.start_byte()].trim_end();
     let member = prefix.ends_with('.') || prefix.ends_with("->");
     let qualifier = prefix.strip_suffix("::").map(|path| {
@@ -432,11 +508,57 @@ pub fn resolve(q: Request, cancel: &Cancel) -> Result<Matches, &'static str> {
     if !qualified && shadowed(node, &q.text, word) {
         return Err(NONE);
     }
+    if let Some(result) = usages::at_declaration(&q, &tree, node, word, open, cancel) {
+        return result;
+    }
+    if !qualified && family(lang) == "javascript" {
+        let locals = javascript::local(node, &q.text, word, cancel)?;
+        if !locals.is_empty() {
+            let incomplete = locals.len() == MAX_TARGETS;
+            let items = locals
+                .into_iter()
+                .map(|(d, id)| target(&q.path, &q.text, d, id, false))
+                .collect();
+            return resolved(items, incomplete, false);
+        }
+    }
+    if q.scope == Scope::Working
+        && matches!(lang, "go" | "java")
+        && let Some(found) = packages::resolve(&q, node, word, cancel)
+    {
+        return found;
+    }
     let alias = if qualified {
         None
     } else {
         imports::alias(node, &q.text, word, cancel)?
     };
+    if !qualified && let Some(binding) = &alias {
+        if family(lang) == "javascript"
+            && (binding.module.starts_with("node:")
+                || matches!(binding.module, "fs" | "fs/promises"))
+        {
+            let result = javascript::builtin(&q, binding, cancel);
+            if matches!(result, Err(javascript::BUILTIN))
+                && node
+                    .parent()
+                    .is_some_and(|p| p.kind() == "import_specifier")
+            {
+                return usages::from_import(&q, &tree, word, cancel);
+            }
+            return result;
+        }
+        if q.scope == Scope::Working
+            && let Some(result) = direct::imported(&q, tree.root_node(), lang, binding, cancel)
+        {
+            return result;
+        }
+        if family(lang) == "javascript" && !binding.module.starts_with('.') {
+            // A same-stem file in the workspace cannot prove that it is
+            // the dependency behind a bare module specifier.
+            return Err(NONE);
+        }
+    }
     let mut targets = vec![];
     // A locally declared function named like the source of an import is
     // unrelated to the binding at the call site.
@@ -466,6 +588,8 @@ pub fn resolve(q: Request, cancel: &Cancel) -> Result<Matches, &'static str> {
         .collect();
     if targets.iter().any(|target| !target.scoped) && !qualified && imports.is_empty() {
         return Ok(Matches {
+            usages: false,
+            open_files: false,
             choose: targets.len() != 1,
             incomplete: targets.len() == MAX_TARGETS,
             targets,
@@ -534,6 +658,8 @@ pub fn resolve(q: Request, cancel: &Cancel) -> Result<Matches, &'static str> {
     }
     let incomplete = limited || unreadable;
     Ok(Matches {
+        usages: false,
+        open_files: false,
         choose: incomplete
             || member
             || targets.len() != 1

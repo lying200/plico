@@ -4,7 +4,7 @@ use super::{Cancel, NONE, Node, Path};
 
 pub(super) struct Alias<'a> {
     pub name: &'a str,
-    module: &'a str,
+    pub(super) module: &'a str,
 }
 
 impl Alias<'_> {
@@ -38,20 +38,46 @@ fn binding<'a>(
 ) -> Result<Option<Alias<'a>>, &'static str> {
     let read = |n: Node<'_>| &text[n.byte_range()];
     let field = |key| node.child_by_field_name(key);
+    // A Python named import is a direct child of the from-statement.
+    // The module name itself can also be a dotted_name.
+    if node.kind() == "dotted_name"
+        && read(node) == word
+        && let Some(parent) = node
+            .parent()
+            .filter(|p| p.kind() == "import_from_statement")
+        && let Some(module) = parent.child_by_field_name("module_name")
+        && module != node
+        && read(module).starts_with('.')
+    {
+        return Ok(Some(Alias {
+            name: read(node),
+            module: read(module),
+        }));
+    }
     let alias = match node.kind() {
+        "scoped_identifier" => None,
         "use_as_clause" | "import_specifier" | "aliased_import" => field("alias"),
         "import_alias" => node.named_child(0),
         "using_directive" => field("name"),
         _ => return Ok(None),
     };
-    if alias.map(read) != Some(word) {
+    let parent = node.parent().ok_or(NONE)?;
+    let original = match node.kind() {
+        "import_specifier" => field("name"),
+        "scoped_identifier" if parent.kind() == "use_declaration" => field("name"),
+        _ => None,
+    };
+    if alias.or(original).map(read) != Some(word) {
         return Ok(None);
     }
     if node.has_error() {
         return Err(NONE);
     }
-    let parent = node.parent().ok_or(NONE)?;
     let (name, module) = match node.kind() {
+        "scoped_identifier" => (
+            read(field("name").ok_or(NONE)?),
+            read(field("path").ok_or(NONE)?),
+        ),
         "use_as_clause" => {
             let path = field("path").ok_or(NONE)?;
             let name = path.child_by_field_name("name").unwrap_or(path);

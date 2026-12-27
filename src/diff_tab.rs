@@ -40,6 +40,7 @@ pub struct DiffTab {
     pending_editable: Option<(
         plico::working_copy::Contents,
         crate::editing::indentation::Rules,
+        (DiffFile, String),
     )>,
     pub source_callback: Option<SourceCallback>,
     modal_shortcuts: Option<&'static str>,
@@ -420,9 +421,10 @@ impl DiffTab {
         self.task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    if editable && !target.is_working_gitlink(&token)? {
-                        let contents = plico::working_copy::read(&target, &token)?;
-                        let path = target.identity().path.to_string_lossy();
+                    if editable
+                        && let Some(contents) = plico::working_copy::read_for_diff(&target, &token)?
+                    {
+                        let path = target.source_path().to_string_lossy();
                         let working_text =
                             contents.working.comparison_text(contents.working.text());
                         let left_working = target
@@ -449,7 +451,11 @@ impl DiffTab {
                             &target.identity().repository,
                             target.source_path(),
                         );
-                        return Ok((vec![file], true, Some((contents, rules))));
+                        return Ok((
+                            vec![file.clone()],
+                            true,
+                            Some((contents, rules, (file, working_text))),
+                        ));
                     }
                     let source_available = std::fs::symlink_metadata(
                         target.identity().repository.join(target.source_path()),
@@ -770,7 +776,9 @@ impl DiffTab {
 }
 impl Render for DiffTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some((contents, rules)) = self.pending_editable.take() {
+        let mut initial = None;
+        if let Some((contents, rules, comparison)) = self.pending_editable.take() {
+            initial = Some(comparison);
             let editable = cx.new(|cx| {
                 crate::editable_diff::EditableDiff::new(
                     &self.target,
@@ -854,7 +862,7 @@ impl Render for DiffTab {
         }
         if let Some(editable) = &self.editable {
             editable.update(cx, |v, cx| {
-                v.appearance(self.appearance, window, cx);
+                v.appearance(self.appearance, initial, window, cx);
                 v.set_unified(self.preferred_mode == DiffMode::Unified, window, cx);
             });
         }
@@ -1564,7 +1572,7 @@ mod editable_navigation_tests {
             tab.read_with(cx, |s, cx| {
                 assert!(!s.loading);
                 assert!(s.error.is_none(), "{:?}", s.error);
-                let (contents, _) = s
+                let (contents, ..) = s
                     .pending_editable
                     .as_ref()
                     .expect("editable working comparison");
@@ -1814,6 +1822,10 @@ mod editable_navigation_tests {
                                         .unwrap(),
                                     },
                                     Default::default(),
+                                    (
+                                        s.viewer.as_ref().unwrap().read(cx).files()[0].clone(),
+                                        "new\n".into(),
+                                    ),
                                 )
                             });
                             s.loading = false;

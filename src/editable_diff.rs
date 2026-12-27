@@ -384,6 +384,7 @@ impl EditableDiff {
     pub fn appearance(
         &mut self,
         value: plico::layout_preferences::DiffAppearance,
+        initial: Option<(DiffFile, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -406,7 +407,7 @@ impl EditableDiff {
         }
         if previous.is_none_or(|p| p.emphasis != value.emphasis) {
             if self.working.is_some() {
-                self.recompare(cx);
+                self.compare(initial, cx);
             }
             if let Some(file) = &self.last_file {
                 for (side, collection) in [
@@ -1154,6 +1155,9 @@ impl EditableDiff {
     }
 
     fn recompare(&mut self, cx: &mut Context<Self>) {
+        self.compare(None, cx);
+    }
+    fn compare(&mut self, initial: Option<(DiffFile, String)>, cx: &mut Context<Self>) {
         if let Some((scope, id)) = &self.commit_scope {
             let current = self.modified.read(cx).text().to_string();
             scope.update(cx, |s, cx| {
@@ -1178,9 +1182,11 @@ impl EditableDiff {
         let partial = self.commit_scope.is_some();
         let working_left = self.working_left;
         self.task = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(100))
-                .await;
+            if initial.is_none() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
             let result = cx
                 .background_spawn(async move {
                     let (before, after) = if working_left {
@@ -1188,8 +1194,16 @@ impl EditableDiff {
                     } else {
                         (original.as_ref(), modified.as_str())
                     };
-                    let file =
-                        DiffFile::from_editor_sources(Some((&path, before)), Some((&path, after)))?;
+                    // The baseline and orientation come from this exact load.
+                    // A shared editor can already have a different draft. Check
+                    // physical text, including CRLF, before reusing the result.
+                    let file = match initial {
+                        Some((file, disk)) if disk == modified => file,
+                        _ => DiffFile::from_editor_sources(
+                            Some((&path, before)),
+                            Some((&path, after)),
+                        )?,
+                    };
                     let eol_only = original.as_ref() != modified
                         && file.source(DiffSide::Original) == file.source(DiffSide::Modified);
                     let marks = [
@@ -1873,7 +1887,14 @@ mod lifecycle_tests {
         cx.update(gpui::component::init);
         let mut views = Vec::new();
         let (_, cx) = cx.add_window_view(|window, cx| {
-            for original in ["same\n", "same\r\n", "different\n"] {
+            // The shared document may differ from the original disk read,
+            // including a physical separator change or an unsaved draft.
+            for (original, disk) in [
+                ("same\n", "same\n"),
+                ("same\r\n", "same\r\n"),
+                ("different\n", "different\n"),
+                ("same\n", "older\n"),
+            ] {
                 let target = Target::new(
                     plico::git::Repository::new("fixture"),
                     None,
@@ -1889,7 +1910,7 @@ mod lifecycle_tests {
                     original: original.into(),
                     working: plico::file_document::Document::new(b"same\n".to_vec()).unwrap(),
                 };
-                views.push(cx.new(|cx| {
+                let view = cx.new(|cx| {
                     EditableDiff::new(
                         &target,
                         contents,
@@ -1898,7 +1919,21 @@ mod lifecycle_tests {
                         window,
                         cx,
                     )
-                }));
+                });
+                let file = super::DiffFile::from_editor_sources(
+                    Some(("notice.txt", original)),
+                    Some(("notice.txt", disk)),
+                )
+                .unwrap();
+                view.update(cx, |s, cx| {
+                    s.appearance(
+                        Default::default(),
+                        Some((file, disk.to_owned())),
+                        window,
+                        cx,
+                    )
+                });
+                views.push(view);
             }
             Root::new(views[0].clone(), window, cx)
         });
@@ -1910,6 +1945,7 @@ mod lifecycle_tests {
             Some("Text contents are identical"),
             Some("Only line separators differ"),
             None,
+            Some("Text contents are identical"),
         ]) {
             view.read_with(cx, |s, cx| assert_eq!(s.equality_notice(cx), expected));
         }
@@ -1987,6 +2023,7 @@ mod lifecycle_tests {
                         line_numbers: false,
                         ..Default::default()
                     },
+                    None,
                     window,
                     cx,
                 );
@@ -2170,6 +2207,7 @@ mod lifecycle_tests {
                         line_numbers: false,
                         ..Default::default()
                     },
+                    None,
                     window,
                     cx,
                 );

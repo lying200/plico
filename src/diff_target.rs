@@ -211,10 +211,17 @@ impl Target {
         if self.working_tree_document().is_none() {
             return Ok(false);
         }
+        Ok(self.working_file_index(cancel)?.is_none())
+    }
+
+    /// A gitlink has no ordinary file endpoint. For other paths keep the
+    /// stage records available to the caller for this single load.
+    pub(crate) fn working_file_index(&self, cancel: &Cancel) -> Result<Option<Vec<u8>>> {
         use std::ffi::OsStr;
-        let records = self.repository.read(
+        let expected = crate::commit_operation::path_input(&[self.source_path().to_path_buf()])?;
+        // Host Git and the read-only WSL bridge both supply --literal-pathspecs.
+        let records = self.repository.review_read(
             &[
-                OsStr::new("--literal-pathspecs"),
                 OsStr::new("ls-files"),
                 OsStr::new("--stage"),
                 OsStr::new("-z"),
@@ -223,13 +230,13 @@ impl Target {
             ],
             cancel,
         )?;
-        let expected = crate::commit_operation::path_input(&[self.source_path().to_path_buf()])?;
-        Ok(records.split(|b| *b == 0).any(|record| {
+        let gitlink = records.split(|b| *b == 0).any(|record| {
             record.iter().position(|b| *b == b'\t').is_some_and(|tab| {
                 record[..tab].starts_with(b"160000 ")
                     && record[tab + 1..] == expected[..expected.len() - 1]
             })
-        }))
+        });
+        Ok((!gitlink).then_some(records))
     }
 
     /// Source navigation follows the local endpoint even when sides are reversed.

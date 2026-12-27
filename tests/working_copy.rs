@@ -81,6 +81,75 @@ fn index_and_head_are_distinct_and_working_bytes_keep_their_format() {
     assert_eq!(f.git(&["show", ":file.txt"]), "index");
 }
 #[test]
+fn editable_open_rechecks_literal_index_and_keeps_renamed_bases_distinct() {
+    let f = Fixture::new();
+    f.write("file[1].txt", "head");
+    f.write("file1.txt", "unrelated");
+    f.commit("base");
+    let token = Cancel::default();
+    let file = target(&f, Area::Unstaged, "M", "file[1].txt", None);
+    for version in ["staged", "restaged"] {
+        f.write("file[1].txt", version);
+        f.git(&["--literal-pathspecs", "add", "--", "file[1].txt"]);
+        f.write("file[1].txt", "local");
+        let c = working_copy::read_for_diff(&file, &token).unwrap().unwrap();
+        assert_eq!(c.original, version);
+        assert_eq!(c.working.text(), "local");
+    }
+    fs::rename(f.0.join("file[1].txt"), f.0.join("new.txt")).unwrap();
+    let renamed = target(&f, Area::Unstaged, "R", "new.txt", Some("file[1].txt"));
+    let c = working_copy::read_for_diff(&renamed, &token)
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.original, "restaged");
+    assert_eq!(c.working.text(), "local");
+    token.cancel();
+    assert!(working_copy::read_for_diff(&renamed, &token).is_err());
+}
+
+#[test]
+fn editable_open_excludes_gitlinks_even_when_replaced_with_regular_files() {
+    let f = Fixture::new();
+    f.write("base", "contents");
+    let base = f.commit("base");
+    f.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "160000",
+        &base,
+        "sub",
+    ]);
+    f.write("sub", "local");
+    let token = Cancel::default();
+    for area in [Area::Unstaged, Area::WorkingTree] {
+        let file = target(&f, area, "M", "sub", None);
+        assert!(
+            working_copy::read_for_diff(&file, &token)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn renamed_diff_follows_external_commit_when_old_name_disappears() {
+    let f = Fixture::new();
+    f.write("old", "before");
+    f.commit("first");
+    fs::rename(f.0.join("old"), f.0.join("new")).unwrap();
+    let file = target(&f, Area::WorkingTree, "R", "new", Some("old"));
+    let token = Cancel::default();
+    let read = || working_copy::read_for_diff(&file, &token).unwrap().unwrap();
+    assert_eq!(read().original, "before");
+    f.write("new", "after");
+    f.commit("rename");
+    f.write("new", "dirty");
+    assert_eq!(read().original, "after");
+    assert_eq!(read().working.text(), "dirty");
+}
+
+#[test]
 fn renamed_base_and_literal_path_are_read_without_patch_reconstruction() {
     let f = Fixture::new();
     f.write("old[1].txt", "original without newline");

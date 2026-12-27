@@ -16,7 +16,22 @@ pub struct Contents {
     pub working: Document,
 }
 
+/// Open a local diff, returning None when the parent must display a submodule
+/// patch. Use the gitlink check's index snapshot only for the very same path.
+pub fn read_for_diff(target: &Target, cancel: &Cancel) -> Result<Option<Contents>, String> {
+    let Some(index) = target.working_file_index(cancel)? else {
+        return Ok(None);
+    };
+    let id = target.identity();
+    let index = (id.area == Area::Unstaged && id.old_path.is_none()).then_some(index);
+    load(target, index, cancel).map(Some)
+}
+
 pub fn read(target: &Target, cancel: &Cancel) -> Result<Contents, String> {
+    load(target, None, cancel)
+}
+
+fn load(target: &Target, index: Option<Vec<u8>>, cancel: &Cancel) -> Result<Contents, String> {
     if let Some(change) = &target.identity().working_comparison {
         return change
             .read_editable(
@@ -34,11 +49,15 @@ pub fn read(target: &Target, cancel: &Cancel) -> Result<Contents, String> {
         .read_bytes(path, cancel)
         .map_err(|e| format!("{e:?}"))?;
     let working = Document::new(bytes).map_err(|e| format!("{e:?}"))?;
-    let original = read_base(target, cancel)?;
+    let original = baseline(target, index, cancel)?;
     Ok(Contents { original, working })
 }
 
 pub fn read_base(target: &Target, cancel: &Cancel) -> Result<String, String> {
+    baseline(target, None, cancel)
+}
+
+fn baseline(target: &Target, index: Option<Vec<u8>>, cancel: &Cancel) -> Result<String, String> {
     let path = &target.identity().path;
     let id = target.identity();
     let repo = crate::git::Repository::new(id.repository.clone());
@@ -50,7 +69,9 @@ pub fn read_base(target: &Target, cancel: &Cancel) -> Result<String, String> {
         validate_path(old)?;
         // Resolve the object first, then read by immutable ID. In particular an
         // index refresh between these commands cannot mix two index versions.
-        let listing = if id.area == Area::Unstaged {
+        let listing = if let Some(index) = index {
+            index
+        } else if id.area == Area::Unstaged {
             repo.review_read(
                 &[
                     OsStr::new("--literal-pathspecs"),
@@ -63,45 +84,7 @@ pub fn read_base(target: &Target, cancel: &Cancel) -> Result<String, String> {
                 cancel,
             )?
         } else {
-            // A formerly untracked/added tab can outlive an external commit.
-            // Resolve today's HEAD, rather than trusting the original status letter.
-            let head = repo.review_read(
-                &[
-                    OsStr::new("rev-parse"),
-                    OsStr::new("--revs-only"),
-                    OsStr::new("HEAD"),
-                ],
-                cancel,
-            )?;
-            let head = std::str::from_utf8(&head)
-                .map_err(|_| "Invalid HEAD")?
-                .trim();
-            if head.is_empty() {
-                return Ok(String::new());
-            }
-            if !crate::git::is_oid(head) {
-                return Err("Invalid HEAD".into());
-            }
-            let read = |path: &Path| {
-                repo.review_read(
-                    &[
-                        OsStr::new("--literal-pathspecs"),
-                        OsStr::new("ls-tree"),
-                        OsStr::new("-z"),
-                        OsStr::new(head),
-                        OsStr::new("--"),
-                        path.as_os_str(),
-                    ],
-                    cancel,
-                )
-            };
-            let listing = read(old)?;
-            if listing.is_empty() && old != path {
-                validate_path(path)?;
-                read(path)?
-            } else {
-                listing
-            }
+            head_listing(&repo, old, path, cancel)?
         };
         let records: Vec<_> = listing
             .split(|b| *b == 0)
@@ -147,6 +130,53 @@ pub fn read_base(target: &Target, cancel: &Cancel) -> Result<String, String> {
         return Err("Cancelled".into());
     }
     Ok(original)
+}
+
+fn head_listing(
+    repo: &crate::git::Repository,
+    old: &Path,
+    path: &Path,
+    cancel: &Cancel,
+) -> Result<Vec<u8>, String> {
+    let read = |revision: &str, path: &Path| {
+        repo.review_read(
+            &[
+                OsStr::new("--literal-pathspecs"),
+                OsStr::new("ls-tree"),
+                OsStr::new("-z"),
+                OsStr::new(revision),
+                OsStr::new("--"),
+                path.as_os_str(),
+            ],
+            cancel,
+        )
+    };
+    // A tab may outlive an external commit. Resolve HEAD and the blob in
+    // one process, then read only the returned immutable object ID.
+    let head = || repo.review_text(&["rev-parse", "--revs-only", "HEAD"], cancel);
+    if old == path {
+        return match read("HEAD", path) {
+            // Only an unborn HEAD permits an empty base on lookup failure.
+            Err(_) if !cancel.cancelled() && head()?.trim().is_empty() => Ok(Vec::new()),
+            result => result,
+        };
+    }
+    // Pin a revision for both paths when following a renamed file.
+    let resolved = head()?;
+    let resolved = resolved.trim();
+    if resolved.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !crate::git::is_oid(resolved) {
+        return Err("Invalid HEAD".into());
+    }
+    let listing = read(resolved, old)?;
+    if listing.is_empty() {
+        validate_path(path)?;
+        read(resolved, path)
+    } else {
+        Ok(listing)
+    }
 }
 
 fn validate_path(path: &Path) -> Result<(), String> {

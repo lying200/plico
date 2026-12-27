@@ -1030,6 +1030,7 @@ fn translate(english: &'static str, chinese: bool) -> &'static str {
         "Unsaved Changes" => "未保存的更改",
         "Cannot find declaration to go to" => "找不到可跳转的声明",
         "Choose Declaration" => "选择声明",
+        "Java platform type: no local declaration found" => "Java 平台类型，项目中没有对应的声明",
         "Node.js built-in module: no local declaration found" => {
             "Node.js 内置模块，未找到本地类型声明"
         }

@@ -1,6 +1,8 @@
 //! Short-lived syntax queries over one editor snapshot and a bounded set of candidate files.
 mod direct;
 mod imports;
+mod java;
+mod java_types;
 mod javascript;
 mod packages;
 #[cfg(test)]
@@ -387,7 +389,11 @@ fn target(path: &Path, text: &str, node: Node<'_>, name: Node<'_>, scoped: bool)
         path: path.to_owned(),
         line: name.start_position().row as u32,
         column: text[start - col..start].chars().count() as u32,
-        signature: signature.chars().take(115).collect(),
+        signature: if node.kind() == "method_declaration" && file_language(path) == "java" {
+            java::signature(node, text, name)
+        } else {
+            signature.chars().take(115).collect()
+        },
     }
 }
 
@@ -526,6 +532,14 @@ pub fn resolve_open(
     } else {
         word
     };
+    // A Java variable does not shadow a method with the same name.
+    if lang == "java"
+        && let Some(call) = node.parent()
+        && call.kind() == "method_invocation"
+        && call.child_by_field_name("name") == Some(node)
+    {
+        return java::resolve(&q, tree.root_node(), call, word, cancel);
+    }
     let prefix = q.text[..node.start_byte()].trim_end();
     let member = prefix.ends_with('.') || prefix.ends_with("->");
     let qualifier = prefix.strip_suffix("::").map(|path| {
@@ -541,6 +555,13 @@ pub fn resolve_open(
     if let Some(result) = usages::at_declaration(&q, &tree, node, word, open, tab_paths, cancel) {
         return result;
     }
+    let java_type = lang == "java" && node.kind() == "type_identifier";
+    if java_type
+        && q.scope == Scope::Working
+        && let Some(found) = java_types::resolve(&q, tree.root_node(), node, word, cancel)
+    {
+        return found;
+    }
     if !qualified && family(lang) == "javascript" {
         let locals = javascript::local(node, &q.text, word, cancel)?;
         if !locals.is_empty() {
@@ -553,7 +574,7 @@ pub fn resolve_open(
         }
     }
     if q.scope == Scope::Working
-        && matches!(lang, "go" | "java")
+        && lang == "go"
         && let Some(found) = packages::resolve(&q, node, word, cancel)
     {
         return found;
@@ -691,6 +712,7 @@ pub fn resolve_open(
         usages: false,
         open_files: false,
         choose: incomplete
+            || java_type
             || member
             || targets.len() != 1
             || targets[0].scoped

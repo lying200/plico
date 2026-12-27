@@ -1,5 +1,6 @@
 //! On-demand declaration navigation. The source request generation is shared with F4 and Back.
 mod hover;
+mod picker;
 pub(super) use hover::Hover;
 mod source;
 #[cfg(all(test, feature = "desktop-tests"))]
@@ -248,55 +249,17 @@ impl Review {
     ) {
         let owner = cx.entity().downgrade();
         self.adjacent_position = origin.anchor + point(px(0.), px(18.));
-        let title = if matches.usages {
-            match (matches.open_files, matches.incomplete) {
-                (false, false) => "Calls in This File",
-                (true, false) => "Calls in Open Files",
-                (_, true) => "Calls (partial results)",
-            }
-        } else if matches.incomplete {
-            "Choose Declaration (partial results)"
-        } else {
-            "Choose Declaration"
-        };
         let focus = origin.focus.clone();
         let menu = gpui_kit::component::menu::PopupMenu::build(window, cx, move |menu, _, _| {
-            let mut menu = menu
-                .action_context(focus)
-                .max_w(px(640.))
-                .max_h(px(320.))
-                .scrollable(true)
-                .item(PopupMenuItem::label(if matches.usages {
-                    format!("{}  ·  {}", t(title), matches.targets.len())
-                } else {
-                    t(title).to_string()
-                }));
-            for target in matches.targets {
-                let label = if matches.usages {
-                    format!(
-                        "{}:{}:{}    {}",
-                        target.path.display(),
-                        target.line + 1,
-                        target.column + 1,
-                        target.signature
-                    )
-                } else {
-                    format!(
-                        "{}    {}:{}",
-                        target.signature,
-                        target.path.display(),
-                        target.line + 1
-                    )
-                };
-                let owner = owner.clone();
-                let origin = origin.clone();
-                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            picker::build(
+                menu.action_context(focus),
+                matches,
+                move |target, window, cx| {
                     let _ = owner.update(cx, |s, cx| {
-                        s.open_definition(origin.clone(), target.clone(), window, cx)
+                        s.open_definition(origin.clone(), target, window, cx)
                     });
-                }));
-            }
-            menu.select_first()
+                },
+            )
         });
         self.adjacent_subscription = Some(cx.subscribe(&menu, |s, _, _: &DismissEvent, cx| {
             s.adjacent_menu = None;

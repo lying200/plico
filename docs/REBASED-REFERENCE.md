@@ -17143,3 +17143,61 @@ closed-retain）。滚轮手感、快捷键切换和分支比较标签在参考�
   测试文件、左右分组、回到日志、重新放宽。菜单保留文件类型颜色，活动项和重载键不重叠。
   `native-nav/{held,decl,first,returned}.png` 和 `native-light/{held,last,chosen,back2}.png`
   验证深色鼠标选首项、浅色键盘选末项，分别到测试第 39、186 行，后退可回原处。
+
+## Spring 里的 Java 声明与提交面板
+
+Windows 原生 Rebased 1.1.20（262.10968.SNAPSHOT），150% DPI，英文深色，独立桌面配置。
+临时 NavReview@d5352696，关联本地 bare 仓库。把 Spring 工作区版 PropertySourceTests.java
+逐字节复制到测试仓库，通过 Project 打开，在第 35 行的 setProperty 上按 Ctrl 并点击，
+再用 Ctrl+B。见 `artifacts/spring-align/ref-nav/{project,line,hover35,click35,key35}.png`。
+窗口仍在原文件第 35 行，光标上方短提示找不到声明，没有全仓同名菜单。状态栏为 TextMate，
+未验证带 Java 语义插件的跳转或 JDK 源码导航。
+
+核对 [detachhead/rebased ce76b45](https://github.com/detachhead/rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform/lang-impl/src/com/intellij/codeInsight/navigation/actions)
+的 GotoDeclarationOrUsageHandler2.kt（invoke 按当前位置取结果，空目标 notifyNowhereToGo）、
+GotoDeclarationOnlyHandler2.kt（单个已解析目标直达，多目标 buildTargetPopup）。
+参考提交和安装包不保证逐行一致。Plico 的 src/definition.rs 和子模块要区分显式 JDK
+类型、匿名类自身方法及真实重载，不把无关同名方法当作可跳转声明。src/ui/definition.rs
+沿用就地提示，能确定 Java 平台来源时说明项目内无声明，保留轻量语法导航范围。
+
+同一原生环境的第 38、41 行也仅有提示，见 ref-nav/{click38,key41}.png。在独立
+NavReview 中用 Relax NG Compact 的同名定义验证实际多选入口。见 ref-nav/real/
+{source,hover,click-popup,selected-popup,jump}.png 及 cross-*.png、long-click-popup.png。
+两处 include 的候选在光标旁出现，标题居中，图标和名称靠左，来源靠右，默认选中第一项。
+按 Down、Enter 进入 ddd.rnc，焦点回编辑器。20 项时可见 16 行和滚动条。另在
+NavReview@756cb3f4 用安装包的 TargetPopup 与四条构造的方法数据验证容器列，
+见 ref-nav/chooser/{target-popup,target-selected-popup,target-confirmed}.png。方法签名后
+灰色括号显示所属类，模块靠右。这组仅验证原生控件，未从 Spring 解析出 Java 重载。
+XML 引用反查见 ref-nav/{usages-popup,selected-popup,returned}.png，显示文件、行和片段。
+
+同一参考提交的 xml/relaxng/.../compact/psi/impl/PatternReference.java 在 multiResolve
+从语法作用域返回多个声明。platform/platform-impl/src/com/intellij/ui/list/targetPopup.kt
+构建列表，TargetPresentationMainRenderer.kt 与 TargetPresentationRenderer.kt 分配名称、
+容器及来源。platform/lang-impl 的 PsiTargetPresentationRenderer.kt 取目标图标及符号。
+java/java-psi-impl 的 PsiJavaFileBaseImpl.java 和 resolve/ClassResolverProcessor.java
+分别处理当前包、按需导入和显式导入优先级。Plico 在 src/definition/java_types.rs
+只对明确的源码根、包名和真实类型声明做定向读取，不启动 JVM 或构建全项目索引。
+src/ui/definition/picker.rs 沿用应用的键盘菜单，分栏呈现，保留行号和完整路径提示。
+
+**Plico 实机复核**。以下路径均相对 `artifacts/spring-align/`。Windows x64 Release，
+独立桌面、144 DPI、独立设置。spring-framework@e10abffd4 的本机副本与本地 bare
+origin，11,477 个跟踪文件。PropertySource.java 和 PropertySourceTests.java 与原工作区逐字节一致，测试前后分别增加
+2、3 行，暂存区无变化。未改源项目。
+
+- 深色 110% 下，`zoom-spring-final/{source,hover,clicked,keyboard}.png` 中第 35 行
+  Ctrl 悬停出现下划线，单击或 Ctrl+B 均留在原行。匿名类继承显式导入的
+  java.util.Properties，项目中无对应声明。第 38 行和第 32 行的 String 见
+  `method38-final/run0.png`、`string-final/run0.png`。Plico 不加载 JDK 源码或解析完整类路径。
+- 同一副本浅色 100%，1300×900，通过快速打开定位 PropertySourceTests.java，Ctrl
+  已按下，从发送鼠标按下消息到 PrintWindow 首帧出现最终提示或目标行。含绘制与采样，
+  不含启动及打开源文件。旧版 `before-warm` 5 次热测第 35 行候选中位 2299.8 ms，
+  `method-final` 20 次提示中位 39.5 ms、P95 43.5 ms。旧版另一次首次尝试 60 秒内
+  未出结果（`before-1/run0.png`），不计入热测，未清系统缓存。第 41 行 MapPropertySource
+  在 `type-before` 4 次中位 1977.1 ms，在 `type-final` 20 次中位 36.1 ms、P95 45.1 ms。
+  每轮核对 main 源码第 24 行、向右键响应和返回位置。各目录有 acceptance.log、
+  run*.frames 和 run*.png，返回画面为 back*.png。
+- 在另一独立仓库 ebe6d7f 中，PropertySetter.java 的三个带不同参数的方法仅有两个
+  接受两个实参。`picker-final/{source,picker,down,jump,return,reopened,cancelled}.png`
+  显示方法名和参数、所属类、模块及行号。Down、Enter 进入第二个声明第 8 行，
+  后退回原位置，再打开按 Esc 取消。保留 Plico 的行高、完整位置悬停提示和部分结果
+  标注，未复刻 Swing 的输入过滤。参数个数不能确定 Java 重载的具体运行时绑定。

@@ -1,5 +1,4 @@
-//! Explicit imports only. A same-name method in an unrelated package cannot
-//! resolve a package-qualified Go call or a single static Java import.
+//! Explicit Go imports and package helpers shared with Java resolution.
 use super::*;
 
 type Lookup = Result<Matches, &'static str>;
@@ -20,57 +19,16 @@ pub(super) fn resolve(q: &Request, node: Node<'_>, word: &str, cancel: &Cancel) 
             }
             Some(go(q, import, (!aliased).then_some(name), word, cancel))
         }
-        "method_invocation"
-            if parent.child_by_field_name("object").is_none()
-                && parent.child_by_field_name("name") == Some(node) =>
-        {
-            let mut cursor = root.walk();
-            let mut owners = root.named_children(&mut cursor).filter_map(|import| {
-                if import.kind() != "import_declaration"
-                    || import.has_error()
-                    || !token(import, "static")
-                    || token(import, "asterisk")
-                {
-                    return None;
-                }
-                let path = import
-                    .named_children(&mut import.walk())
-                    .find(|n| n.kind() == "scoped_identifier")?;
-                let (owner, method) = q.text[path.byte_range()].rsplit_once('.')?;
-                (word == method).then_some(owner)
-            });
-            let owner = owners.next()?;
-            // Multiple static imports or local methods require overload resolution.
-            let mut inherited = false;
-            for n in std::iter::successors(Some(parent), |n| n.parent()) {
-                if matches!(n.kind(), "class_body" | "interface_body" | "enum_body")
-                    && n.named_children(&mut n.walk())
-                        .any(|m| m.kind() == "method_declaration" && named(m, &q.text, word))
-                {
-                    return None;
-                }
-                inherited |= n.child_by_field_name("superclass").is_some()
-                    || n.child_by_field_name("interfaces").is_some();
-            }
-            if owners.next().is_some() {
-                return None;
-            }
-            Some(java(q, root, owner, word, inherited, cancel))
-        }
         _ => None,
     }
 }
 
-fn named(node: Node<'_>, text: &str, name: &str) -> bool {
+pub(super) fn named(node: Node<'_>, text: &str, name: &str) -> bool {
     node.child_by_field_name("name")
         .is_some_and(|n| &text[n.byte_range()] == name)
 }
 
-fn token(node: Node<'_>, kind: &str) -> bool {
-    node.children(&mut node.walk()).any(|c| c.kind() == kind)
-}
-
-fn java_package<'t>(root: Node<'_>, text: &'t str) -> Option<&'t str> {
+pub(super) fn java_package<'t>(root: Node<'_>, text: &'t str) -> Option<&'t str> {
     let package = root
         .named_children(&mut root.walk())
         .find(|n| n.kind() == "package_declaration")?;
@@ -78,81 +36,6 @@ fn java_package<'t>(root: Node<'_>, text: &'t str) -> Option<&'t str> {
         .named_children(&mut package.walk())
         .find(|n| matches!(n.kind(), "scoped_identifier" | "identifier"))?;
     text.get(name.byte_range())
-}
-
-fn java(
-    q: &Request,
-    root: Node<'_>,
-    owner: &str,
-    word: &str,
-    inherited: bool,
-    cancel: &Cancel,
-) -> Lookup {
-    let (package, class) = owner.rsplit_once('.').ok_or(NONE)?;
-    let source = java_package(root, &q.text).unwrap_or("");
-    let mut dir = q.path.parent().ok_or(NONE)?;
-    for part in source.split('.').rev().filter(|p| !p.is_empty()) {
-        if dir.file_name().is_none_or(|n| n != part) {
-            return Err(NONE);
-        }
-        dir = dir.parent().ok_or(NONE)?;
-    }
-    let mut path = dir.to_path_buf();
-    for part in owner.split('.') {
-        if part.is_empty()
-            || !part
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-        {
-            return Err(NONE);
-        }
-        path.push(part)
-    }
-    path.set_extension("java");
-    let project = Project::new(&q.root).map_err(|_| FAILED)?;
-    let text = read_candidate(q, &project, &path, cancel)?.ok_or(NONE)?;
-    let tree = parse("java", &text).ok_or(FAILED)?;
-    let unit = tree.root_node();
-    if java_package(unit, &text) != Some(package) {
-        return Err(NONE);
-    }
-    let ty = unit
-        .named_children(&mut unit.walk())
-        .find(|n| named(*n, &text, class))
-        .ok_or(NONE)?;
-    let body = ty.child_by_field_name("body").ok_or(NONE)?;
-    let mut targets = vec![];
-    for method in body.named_children(&mut body.walk()) {
-        if cancel.cancelled() {
-            return Err(NONE);
-        }
-        if method.kind() != "method_declaration" || !named(method, &text, word) {
-            continue;
-        }
-        let Some(mods) = method
-            .named_children(&mut method.walk())
-            .find(|n| n.kind() == "modifiers")
-        else {
-            continue;
-        };
-        if !token(mods, "static")
-            || token(mods, "private")
-            || (package != source && !token(mods, "public") && ty.kind() != "interface_declaration")
-        {
-            continue;
-        }
-        let name = method.child_by_field_name("name").ok_or(NONE)?;
-        targets.push(target(&path, &text, method, name, false));
-        if targets.len() == MAX_TARGETS {
-            break;
-        }
-    }
-    let incomplete = root.has_error() || unit.has_error() || targets.len() == MAX_TARGETS;
-    resolved(
-        targets,
-        incomplete,
-        inherited || ty.child_by_field_name("superclass").is_some(),
-    )
 }
 
 fn go_import<'t>(root: Node<'_>, text: &'t str, name: &str) -> Option<(&'t str, bool)> {
@@ -466,6 +349,81 @@ mod tests {
     }
 
     #[test]
+    fn java_type_resolution_checks_source_sets_package_and_live_declaration() {
+        let caller = "core/src/test/java/env/Tests.java";
+        let src = "core/src/main/java/env/Settings.java";
+        let alt = "core/src/test/java/env/Settings.java";
+        let root = fixture(
+            "java-source-sets",
+            &[
+                (caller, "package env; class Tests {}"),
+                (src, "package env; public class Settings {}"),
+                (
+                    "core/src/main/java/api/Settings.java",
+                    "package api; public interface Settings {}",
+                ),
+                (
+                    "other/src/main/java/env/Settings.java",
+                    "package env; public class Settings {}",
+                ),
+            ],
+        );
+        let check =
+            |body: &str, drafts: &[(&str, &str)]| query(&root, caller, body, "Settings", drafts);
+        let source = "package env; class Tests { Settings x; }";
+        let builtin = "package env; class Tests { String value; }";
+        let string_path = "core/src/main/java/env/String.java";
+        assert_eq!(
+            query(&root, caller, builtin, "String", &[]).err(),
+            Some(java::PLATFORM)
+        );
+        let hit = query(
+            &root,
+            caller,
+            builtin,
+            "String",
+            &[(string_path, "package env; class String {}")],
+        )
+        .unwrap();
+        assert_eq!(hit.targets[0].path, Path::new(string_path));
+        let hit = check(
+            source,
+            &[(src, "package env;\n\npublic record Settings(int n) {}")],
+        )
+        .unwrap();
+        assert!(!hit.choose && !hit.incomplete);
+        assert_eq!(hit.targets[0].path, Path::new(src));
+        assert_eq!(hit.targets[0].line, 2);
+        assert_eq!(
+            check(source, &[(src, "package wrong; class Settings {}")]).err(),
+            Some(NONE)
+        );
+        assert_eq!(
+            check(source, &[(src, "package env; class Different {}")]).err(),
+            Some(NONE)
+        );
+        let hit = check(
+            "package env; import api.Settings; class Tests { Settings x; }",
+            &[],
+        )
+        .unwrap();
+        assert!(!hit.choose && hit.targets[0].path.ends_with("api/Settings.java"));
+        assert_eq!(
+            check("package env; class Tests<Settings> { Settings x; }", &[]).err(),
+            Some(NONE)
+        );
+        let hit = check(source, &[(alt, "package env; class Settings {}")]).unwrap();
+        assert!(hit.choose && hit.targets.len() == 2);
+        fs::write(
+            root.join(".gitignore"),
+            "core/src/main/java/env/Settings.java\n",
+        )
+        .unwrap();
+        assert_eq!(check(source, &[]).err(), Some(FAILED));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn java_static_import_checks_owner_visibility_overloads_and_drafts() {
         let path = "src/lib/Tools.java";
         let root = fixture(
@@ -495,9 +453,10 @@ mod tests {
         assert_eq!(result.targets[0].path, Path::new(path));
         let draft = "package lib;\npublic class Tools {\n public static void go() {}\n public static void go(int i) {}\n}";
         let overloads = lookup(&[(path, draft)]).unwrap();
-        assert!(overloads.choose);
-        assert_eq!(overloads.targets.len(), 2);
+        assert!(!overloads.choose);
+        assert_eq!(overloads.targets.len(), 1);
         assert_eq!(overloads.targets[0].line, 2);
+        assert_eq!(overloads.targets[0].signature, "Tools.go()");
         assert!(
             lookup(&[(
                 path,
@@ -514,6 +473,212 @@ mod tests {
         );
         fs::write(root.join(".gitignore"), "src/lib/Tools.java\n").unwrap();
         assert!(lookup(&[]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn java_anonymous_platform_initializers_never_use_project_name_search() {
+        let source = r#"package org.springframework.core.env;
+import java.util.Properties;
+import static org.assertj.core.api.Assertions.assertThat;
+class PropertySourceTests {
+    void propertySources() {
+        Properties props1 = new Properties() {{
+            setProperty("a", "b");
+        }};
+        Properties props2 = new Properties() {{
+            setProperty("c", "d");
+        }};
+        Properties props = new Properties();
+        props.setProperty("a", "b");
+    }
+}"#;
+        let root = fixture(
+            "java-platform",
+            &[(
+                "src/other/Bean.java",
+                "package other; class Bean { void setProperty(String key, String value) {} }",
+            )],
+        );
+        // Even with no directory to search (or an unrelated exact match), the
+        // only answer must come from the import in this document.
+        for dir in [root.join("nonexistent"), root.clone()] {
+            for word in [
+                "setProperty(\"a\", \"b\");\n        }}",
+                "setProperty(\"c\"",
+                "setProperty",
+            ] {
+                assert_eq!(
+                    query(
+                        &dir,
+                        "src/org/springframework/core/env/PropertySourceTests.java",
+                        source,
+                        word,
+                        &[]
+                    )
+                    .err(),
+                    Some(java::PLATFORM)
+                );
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn java_anonymous_override_local_type_and_outer_method_are_not_lost() {
+        let lookup = |body: &str| {
+            query(
+                Path::new(""),
+                "Main.java",
+                &format!("import java.util.ArrayList; class Main {{ {body} }}"),
+                "clear(",
+                &[],
+            )
+        };
+        let own = lookup("void f(){ new ArrayList<String>() { @Override public void clear() {} { clear(); } }; }").unwrap();
+        assert!(!own.choose);
+        assert_eq!(own.targets[0].signature, "ArrayList<String>.clear()");
+        let local = lookup("void f(){ class ArrayList { public void clear() {} } new ArrayList() {{ clear(); }}; }").unwrap();
+        assert!(!local.choose);
+        assert_eq!(local.targets[0].signature, "ArrayList.clear()");
+        let outer =
+            lookup("void clear() {} void f(){ new ArrayList<String>() {{ clear(); }}; }").unwrap();
+        assert!(outer.choose);
+        assert_eq!(outer.targets[0].signature, "Main.clear()");
+        assert_eq!(
+            lookup("void f(){ new ArrayList<String>() {{ this.clear(); }}; }").err(),
+            Some(java::PLATFORM)
+        );
+        assert_eq!(lookup("void f(){ ArrayList<String> a = new ArrayList<>(); class ArrayList { void clear() {} } a.clear(); }").err(), Some(java::PLATFORM));
+        assert_eq!(
+            lookup("<ArrayList> void f(ArrayList a) { a.clear(); }").err(),
+            Some(NONE)
+        );
+    }
+
+    #[test]
+    fn java_scope_hides_fields_and_inherited_overloads_are_not_unique() {
+        let lookup = |body: &str| query(Path::new(""), "Demo.java", body, "run(", &[]);
+        let call = "class A {void run(String s){}} class B extends A {void run(Integer i){} void call(){run(\"x\");}}";
+        let result = lookup(call).unwrap();
+        assert!(result.choose);
+        assert_eq!(result.targets.len(), 2);
+        let types = "class A {void run(){}} class B {void run(){}}";
+        let loop_call =
+            format!("{types} class C {{ A x; void f(B[] xs) {{ for(B x : xs) x.run(); }} }}");
+        let hit = lookup(&loop_call).unwrap();
+        assert!(!hit.choose);
+        assert_eq!(hit.targets[0].signature, "B.run()");
+        let lambda =
+            format!("{types} class C {{ A x; void f() {{ list.forEach(x -> x.run()); }} }}");
+        assert_eq!(lookup(&lambda).err(), Some(NONE));
+    }
+
+    #[test]
+    fn java_buffer_and_history_resolve_local_receivers_without_working_tree_matches() {
+        for (site, signature) in [
+            ("helper();", "Main.helper()"),
+            ("super.run();", "Parent.run()"),
+            ("this.task.run();", "Task.run()"),
+            ("new Task().run();", "Task.run()"),
+        ] {
+            let source = format!(
+                "class Parent {{ void run() {{}} }}
+                 class Task {{ void run() {{}} }}
+                 class Main extends Parent {{
+                     Task task;
+                     void helper() {{}}
+                     void f(int helper, Parent task) {{ {site} }}
+                 }}"
+            );
+            for scope in [Scope::Buffer, Scope::Revision("a".repeat(40))] {
+                let request = Request {
+                    root: PathBuf::new(),
+                    path: "Main.java".into(),
+                    scope,
+                    offset: source.rfind("();").unwrap() - 1,
+                    text: source.clone(),
+                    drafts: Drafts::default(),
+                };
+                let hit = super::super::resolve(request, &Cancel::default()).unwrap();
+                assert_eq!(hit.targets.len(), 1);
+                assert_eq!(hit.targets[0].signature, signature);
+            }
+        }
+    }
+
+    #[test]
+    fn java_receiver_limits_overloads_and_preserves_ambiguous_varargs() {
+        let path = "src/app/Worker.java";
+        let root = fixture(
+            "java-overloads",
+            &[(path, "package app; class Worker { void run() {} }")],
+        );
+        let draft = "package app;
+class Worker {
+    @Deprecated
+    public void run(final String name) {}
+    void run(int a) {}
+    void run(@Deprecated Object... items) {}
+    void run(int n, int b) {}
+    private void run(long id) {}
+    class Inner { void run(boolean b) {} }
+}";
+        let result = query(
+            &root, "src/app/Main.java",
+            "package app; class Main { void run(Object x) {} void f(Worker task){ task.run(/* args */ value); } }",
+            "run(", &[(path, draft)],
+        ).unwrap();
+        assert!(result.choose);
+        assert_eq!(
+            result
+                .targets
+                .iter()
+                .map(|t| t.signature.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Worker.run(String)",
+                "Worker.run(int)",
+                "Worker.run(Object...)"
+            ],
+        );
+        assert!(result.targets.iter().all(|t| t.path == Path::new(path)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn java_test_and_production_types_never_resolve_by_path_order() {
+        let main = "core/src/main/java/util/Tool.java";
+        let test = "core/src/test/java/util/Tool.java";
+        let source = "package util; public class Tool { public static void run() {} }";
+        let root = fixture(
+            "java-roots",
+            &[
+                (main, source),
+                ("other/src/main/java/util/Tool.java", source),
+            ],
+        );
+        let lookup = |drafts: &[(&str, &str)]| {
+            query(
+                &root,
+                "core/src/test/java/app/ToolTest.java",
+                "package app; import util.Tool; class ToolTest { void test(){ Tool.run(); } }",
+                "run(",
+                drafts,
+            )
+            .unwrap()
+        };
+        let production = lookup(&[]);
+        assert!(!production.choose);
+        assert_eq!(production.targets[0].path, Path::new(main));
+        fs::create_dir_all(root.join(test).parent().unwrap()).unwrap();
+        fs::write(root.join(test), source).unwrap();
+        let both = lookup(&[]);
+        assert!(both.choose);
+        assert_eq!(both.targets.len(), 2);
+        let shadow = lookup(&[(test, "package util; public class Tool {}")]);
+        assert!(shadow.choose);
+        assert_eq!(shadow.targets.len(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 }

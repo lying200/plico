@@ -49,11 +49,10 @@ impl LocalView {
         Button::new("local-view-options")
             .ghost()
             .small()
-            .icon(
-                Icon::default()
-                    .path("jb/history-show_dark.svg")
-                    .size(px(16.)),
-            )
+            .w(px(22.))
+            .h(px(22.))
+            .icon_size(px(16.))
+            .icon(icon("jb/history-show_dark.svg"))
             .tooltip(t("View Options"))
             .dropdown_menu(move |menu, _, _| {
                 let directory = owner.clone();
@@ -77,6 +76,7 @@ impl LocalView {
                                 let _ = ignored_owner.update(cx, |s, cx| s.toggle_ignored(cx));
                             }),
                     )
+                    .select_first()
             })
     }
 }

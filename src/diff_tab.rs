@@ -317,6 +317,7 @@ impl DiffTab {
             .to_string_lossy();
         match &self.stash_origin {
             Some(origin) => format!("{} · {}: {}", origin.selector, t(origin.group), name),
+            None if self.commit_scope.is_some() => format!("{} {name}", t("Commit:")),
             None => i18n::message(i18n::Message::RepositoryDiff(&name)),
         }
     }

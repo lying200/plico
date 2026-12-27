@@ -214,42 +214,79 @@ impl Review {
         }
         self.comparison_preview = None;
     }
+    fn commit_diff_index(&self, local: &crate::local_view::LocalView, cx: &App) -> Option<usize> {
+        // A Commit tab follows one tree. A separate comparison of the same file is
+        // independent, even when the two happen to have the same current target.
+        self.tabs.iter().position(|tab| {
+            tab.read(cx)
+                .commit_scope
+                .as_ref()
+                .is_some_and(|scope| scope.entity_id() == local.scope.entity_id())
+        })
+    }
+
     pub(super) fn open_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_project_preview(cx);
         if self.local_view.is_none() {
             let repo = self.repo.clone();
             let view = cx.new(|cx| crate::local_view::LocalView::new(repo, window, cx));
-            cx.subscribe(&view, |s, _, _: &crate::local_view::PreviewSelected, cx| {
-                if !s.local_preview_requested {
-                    s.local_preview = None;
-                    s.local_preview_requested = true;
-                }
-                cx.notify();
-            })
+            cx.subscribe_in(
+                &view,
+                window,
+                |s, view, _: &crate::local_view::PreviewSelected, w, cx| {
+                    if !s.local_visible {
+                        return;
+                    }
+                    let local = view.read(cx);
+                    if let Some(index) = s.commit_diff_index(local, cx) {
+                        let active = s.active_diff_index() == Some(index);
+                        let selection = local.preview_target(cx);
+                        s.tabs[index].update(cx, |tab, cx| {
+                            tab.sync_source_selection(selection, active, w, cx)
+                        });
+                    }
+                    if !s.local_preview_requested {
+                        s.local_preview = None;
+                        s.local_preview_requested = true;
+                    }
+                    cx.notify();
+                },
+            )
             .detach();
             cx.subscribe_in(
                 &view,
                 window,
                 |s, local, event: &crate::local_view::OpenDiff, w, cx| {
-                    let index = s
-                        .tabs
-                        .iter()
-                        .position(|t| t.read(cx).target.identity() == event.0.identity())
-                        .unwrap_or_else(|| {
-                            let scope = local.read(cx).scope.clone();
-                            let tab = cx.new(|_| {
-                                let mut tab = DiffTab::new(event.0.clone(), event.1.clone());
-                                tab.documents = s.documents.clone();
-                                tab.commit_scope = Some(scope);
-                                tab
-                            });
-                            s.subscribe_diff_navigation(&tab, cx);
-                            cx.observe(&tab, |_, _, cx| cx.notify()).detach();
-                            s.insert_editor_tab(tab.entity_id());
-                            s.tabs.push(tab);
-                            s.tabs.len() - 1
+                    if let Some(index) = s.commit_diff_index(local.read(cx), cx) {
+                        let active = s.active_diff_index() == Some(index);
+                        s.tabs[index].update(cx, |tab, cx| {
+                            tab.sync_source_selection(
+                                Some((event.0.clone(), event.1.clone())),
+                                active,
+                                w,
+                                cx,
+                            );
+                            if active {
+                                tab.focus_viewer(w, cx);
+                            }
                         });
-                    s.activate_diff_tab(index, w, cx);
+                        if !active {
+                            s.activate_diff_tab(index, w, cx);
+                        }
+                    } else {
+                        let scope = local.read(cx).scope.clone();
+                        let tab = cx.new(|_| {
+                            let mut tab = DiffTab::new(event.0.clone(), event.1.clone());
+                            tab.documents = s.documents.clone();
+                            tab.commit_scope = Some(scope);
+                            tab
+                        });
+                        s.subscribe_diff_navigation(&tab, cx);
+                        cx.observe(&tab, |_, _, cx| cx.notify()).detach();
+                        s.insert_editor_tab(tab.entity_id());
+                        s.tabs.push(tab);
+                        s.activate_diff_tab(s.tabs.len() - 1, w, cx);
+                    }
                 },
             )
             .detach();
@@ -337,6 +374,9 @@ impl Review {
         self.local_preview_requested = true;
         self.project_visible = false;
         self.stash_open = false;
+        if let Some(view) = &self.local_view {
+            view.update(cx, |local, cx| local.focus_tree(window, cx));
+        }
         cx.notify();
     }
     pub(super) fn cancel_project_preview(&mut self, cx: &mut Context<Self>) {
@@ -1329,6 +1369,147 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use gpui::component::Root;
+
+    #[gpui::test]
+    fn commit_tree_reuses_one_diff_without_activating_background_tabs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "plico-commit-selection-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let _fixture = Fixture(root.clone());
+        let git = |args: &[&str]| {
+            let mut command = std::process::Command::new("git");
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+            let result = command.current_dir(&root).args(args).output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main", "project"]);
+        git(&["init", "--bare", "-q", "remote.git"]);
+        git(&["-C", "project", "remote", "add", "origin", "../remote.git"]);
+        let repo = root.join("project");
+        let files = ["PropertySource.java", "PropertySourceTests.java"];
+        for path in files {
+            std::fs::write(repo.join(path), "class Sample {}\n").unwrap();
+        }
+        git(&["-C", "project", "add", "."]);
+        git(&[
+            "-C",
+            "project",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Initial",
+        ]);
+        for path in files {
+            std::fs::write(repo.join(path), "class Sample {\n\n}\n").unwrap();
+        }
+
+        cx.update(gpui::component::init);
+        let mut review = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Review::new(PathBuf::new(), 100, None, w, cx));
+            review = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let review = review.unwrap();
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            review.update(cx, |s, cx| {
+                s.repo = Repository::new(&repo);
+                s.welcome = false;
+                s.bottom_preview = false;
+                s.open_local(w, cx);
+            })
+        });
+        cx.run_until_parked();
+        let tree = review.read_with(cx, |s, _| s.local_view.clone().unwrap());
+        let focus_tree = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| {
+                tree.update(cx, |s, cx| s.focus_tree(w, cx));
+                w.draw(cx).clear(cx);
+            })
+        };
+        focus_tree(cx);
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        let first = review.read_with(cx, |s, cx| {
+            assert_eq!(s.tabs.len(), 1);
+            assert_eq!(s.active_diff_index(), Some(0));
+            assert_eq!(
+                s.tabs[0].read(cx).caption(),
+                format!("{} {}", t("Commit:"), files[0])
+            );
+            assert!(
+                s.tabs[0]
+                    .read(cx)
+                    .target
+                    .identity()
+                    .path
+                    .ends_with(files[0])
+            );
+            s.tabs[0].entity_id()
+        });
+        focus_tree(cx);
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            review.update(cx, |s, cx| {
+                assert_eq!(s.tabs[0].entity_id(), first);
+                assert!(
+                    s.tabs[0]
+                        .read(cx)
+                        .target
+                        .identity()
+                        .path
+                        .ends_with(files[1])
+                );
+                s.leave_diff_tab(cx);
+            })
+        });
+        focus_tree(cx);
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        review.read_with(cx, |s, cx| {
+            assert_eq!(s.active_diff_index(), None);
+            assert!(
+                s.tabs[0]
+                    .read(cx)
+                    .target
+                    .identity()
+                    .path
+                    .ends_with(files[0])
+            );
+        });
+        cx.simulate_keystrokes("ctrl-d");
+        cx.run_until_parked();
+        review.read_with(cx, |s, _| {
+            assert_eq!(s.tabs.len(), 1);
+            assert_eq!(s.editor_tabs.active(), Some(first));
+        });
+    }
     #[gpui::test]
     fn comparison_reads_child_revisions_and_rejects_mixed_roots(cx: &mut gpui::TestAppContext) {
         struct Fixture(PathBuf);

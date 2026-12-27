@@ -107,9 +107,13 @@ pub(super) fn build(cx: &App) -> Catalog {
         project::ShowSelectionHistory => ("Show History for Selection", "显示选区历史");
     );
     group!("LocalChanges",
-        local::ShowDiff => ("Show Diff", "显示差异") "enter" "ctrl-d";
-        local::NextFile => ("Next File", "下一个文件") "down";
-        local::PreviousFile => ("Previous File", "上一个文件") "up";
+        local::ShowDiff => ("Show Diff", "显示差异") "ctrl-d";
+        local::ActivateRow => ("Open Diff or Toggle Folder", "打开差异或展开折叠目录") "enter";
+        local::ToggleInclusion => ("Toggle Inclusion in Commit", "切换提交勾选状态") "space";
+        local::NextFile => ("Next Row", "下一行") "down";
+        local::PreviousFile => ("Previous Row", "上一行") "up";
+        local::TreeLeft => ("Collapse or Select Parent", "折叠或选择父节点") "left";
+        local::TreeRight => ("Expand or Select Child", "展开或选择子节点") "right";
         local::Refresh => ("Refresh", "刷新") "ctrl-f5";
         local::Rollback => ("Rollback", "回滚") "ctrl-alt-z";
         local::ToggleDirectory => ("Group by Directory", "按目录分组") "ctrl-alt-p";

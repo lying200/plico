@@ -32,12 +32,42 @@ pub enum Row {
         row: file_tree::Row,
     },
 }
+impl Row {
+    pub fn area(&self) -> Area {
+        match self {
+            Row::Group { area, .. } | Row::Entry { area, .. } => *area,
+        }
+    }
+
+    pub fn depth(&self) -> usize {
+        match self {
+            Row::Group { .. } => 0,
+            Row::Entry {
+                row: file_tree::Row::Folder { depth, .. } | file_tree::Row::File { depth, .. },
+                ..
+            } => depth + 1,
+        }
+    }
+
+    pub fn expanded(&self) -> Option<bool> {
+        match self {
+            Row::Group { expanded, .. }
+            | Row::Entry {
+                row: file_tree::Row::Folder { expanded, .. },
+                ..
+            } => Some(*expanded),
+            _ => None,
+        }
+    }
+}
 #[derive(Default)]
 pub struct Model {
     flat: bool,
     files: Vec<Change>,
     rows: Vec<Row>,
     selected: Option<Identity>,
+    // A branch selection must survive reordering without inheriting a file's actions.
+    selected_branch: Option<(Area, PathBuf)>,
     collapsed_groups: HashSet<Area>,
     collapsed_directories: HashSet<(Area, PathBuf)>,
 }
@@ -81,9 +111,85 @@ impl Model {
         }
     }
     pub fn selected(&self) -> Option<usize> {
-        self.selected
-            .as_ref()
-            .and_then(|id| self.files.iter().position(|f| Identity::from(f) == *id))
+        self.selected.as_ref().and_then(|id| {
+            self.files
+                .iter()
+                .position(|f| f.area == id.area && f.path == id.path && f.old_path == id.old_path)
+        })
+    }
+    /// The nearest visible ancestor holds the cursor while a subtree is folded.
+    pub fn focused_row(&self) -> Option<usize> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let selected = self.selected();
+        let Some((area, path)) = selected
+            .map(|i| (self.files[i].area, &self.files[i].path))
+            .or_else(|| {
+                self.selected_branch
+                    .as_ref()
+                    .map(|(area, path)| (*area, path))
+            })
+        else {
+            return Some(0);
+        };
+        let mut ancestor = 0;
+        for (i, row) in self.rows.iter().enumerate() {
+            if row.area() != area {
+                continue;
+            }
+            match row {
+                Row::Group { .. } => ancestor = i,
+                Row::Entry {
+                    row: file_tree::Row::Folder { path: parent, .. },
+                    ..
+                } if path.starts_with(parent) => ancestor = i,
+                Row::Entry {
+                    row: file_tree::Row::File { index, .. },
+                    ..
+                } if Some(*index) == selected => return Some(i),
+                _ => {}
+            }
+        }
+        Some(ancestor)
+    }
+    pub fn select_row(&mut self, row: usize) {
+        let Some(item) = self.rows.get(row) else {
+            return;
+        };
+        let path = match item {
+            Row::Group { .. } => PathBuf::new(),
+            Row::Entry {
+                row: file_tree::Row::Folder { path, .. },
+                ..
+            } => path.clone(),
+            Row::Entry {
+                row: file_tree::Row::File { index, .. },
+                ..
+            } => {
+                self.select(*index);
+                return;
+            }
+        };
+        self.selected_branch = Some((item.area(), path));
+        self.selected = None;
+    }
+    pub fn focused_file(&self) -> Option<usize> {
+        let row = self.focused_row()?;
+        match &self.rows[row] {
+            Row::Entry {
+                row: file_tree::Row::File { index, .. },
+                ..
+            } => Some(*index),
+            Row::Entry {
+                area,
+                row: file_tree::Row::Folder { path, .. },
+            } => self
+                .files
+                .iter()
+                .position(|f| f.area == *area && f.path.starts_with(path)),
+            Row::Group { area, .. } => self.files.iter().position(|f| f.area == *area),
+        }
     }
     /// Replace only a completed listing; loading/errors must not clear retained selection.
     pub fn replace(&mut self, files: Vec<Change>) {
@@ -98,10 +204,19 @@ impl Model {
         if self.selected().is_none() {
             self.selected = None;
         }
+        if self.selected_branch.as_ref().is_some_and(|(area, path)| {
+            !self
+                .files
+                .iter()
+                .any(|f| f.area == *area && f.path.starts_with(path))
+        }) {
+            self.selected_branch = None;
+        }
         self.rebuild();
     }
     pub fn select(&mut self, index: usize) {
         if let Some(file) = self.files.get(index) {
+            self.selected_branch = None;
             self.selected = Some(Identity::from(file));
         }
     }
@@ -160,6 +275,11 @@ impl Model {
                     .insert((f.area, dir.to_path_buf()));
             }
         }
+        self.rebuild();
+    }
+    pub fn collapse_groups(&mut self) {
+        self.collapsed_groups
+            .extend(self.files.iter().map(|f| f.area));
         self.rebuild();
     }
     pub fn step(&mut self, forward: bool) {
@@ -252,6 +372,44 @@ mod tests {
             area,
         }
     }
+    #[test]
+    fn commit_tree_cursor_tracks_branches_and_files_by_identity() {
+        let mut model = Model::default();
+        let main = file(
+            "spring-core/src/main/java/core/env/PropertySource.java",
+            Area::WorkingTree,
+        );
+        let test = file(
+            "spring-core/src/test/java/core/env/PropertySourceTests.java",
+            Area::WorkingTree,
+        );
+        model.replace(vec![main.clone(), test.clone()]);
+        model.set_grouped(false);
+        assert_eq!(model.focused_row(), Some(0));
+        model.select_row(2);
+        assert_eq!(model.focused_file(), Some(1));
+        model.set_grouped(true);
+        let selected = model.focused_row().unwrap();
+        assert_eq!(model.rows()[selected].depth(), 3);
+        model.select_row(selected - 1);
+        assert_eq!(model.selected(), None);
+        model.toggle(selected - 1);
+        assert_eq!(model.focused_file(), Some(1));
+        model.replace(vec![test, main]);
+        assert_eq!(model.focused_file(), Some(0));
+        assert_eq!(
+            model.rows()[model.focused_row().unwrap()].expanded(),
+            Some(false)
+        );
+        model.collapse_groups();
+        assert_eq!(model.rows().len(), 1);
+        assert_eq!(model.focused_row(), Some(0));
+        model.expand_all();
+        assert_eq!(model.focused_row(), Some(selected - 1));
+        model.replace(vec![]);
+        assert_eq!(model.focused_row(), None);
+    }
+
     #[test]
     fn compact_folder_scope_and_reveal_use_real_paths() {
         let mut m = Model::default();

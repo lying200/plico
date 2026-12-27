@@ -271,6 +271,7 @@ pub struct Review {
     branches_visible: bool,
     local_navigation: Entity<ResizableState>,
     tool_windows_width: Entity<ResizableState>,
+    commit_window_width: Entity<ResizableState>,
     tool_order: plico::tool_window_order::Order,
     tool_drag: Option<tool_rail::DragSession>,
     files_fraction: f32,
@@ -513,6 +514,7 @@ impl Review {
             branches_visible: false,
             local_navigation: cx.new(|_| ResizableState::default()),
             tool_windows_width: cx.new(|_| ResizableState::default()),
+            commit_window_width: cx.new(|_| ResizableState::default()),
             tool_order: layout_preferences::load_tool_window_order(),
             tool_drag: None,
             files_fraction: layout_preferences::load_files_fraction(),
@@ -908,6 +910,32 @@ impl Render for Review {
                 .into_any_element();
         }
 
+        // The Commit tree has longer rows than Project. Do not inherit its splitter,
+        // or resize Project when Commit is dragged. Leave room for the rail and Log.
+        let (tool_width, initial_width) = if self.local_visible {
+            let available = _window.viewport_size().width.as_f32() - 540.;
+            (&self.commit_window_width, px(available.clamp(300., 450.)))
+        } else {
+            (&self.tool_windows_width, px(300.))
+        };
+        let tool_visible = self.local_visible
+            || self.project_visible
+            || self.stash_open
+            || self.comparison_visible;
+        let sidebar = if self.local_visible {
+            tool_width
+                .read(cx)
+                .sizes()
+                .first()
+                .copied()
+                .filter(|size| *size > px(0.))
+                .unwrap_or(initial_width)
+                .as_f32()
+        } else if tool_visible {
+            initial_width.as_f32()
+        } else {
+            0.
+        };
         v_flex()
             .size_full()
             .text_size(cx.theme().font_size)
@@ -1059,8 +1087,8 @@ impl Render for Review {
                 h_flex().flex_1().min_h_0().items_stretch().pl(px(10.)).pr(px(8.)).gap(px(4.)).bg(rgb(crate::ui_theme::palette(cx).shell))
                     .child(self.tool_rail(_window,cx))
                     .child(div().flex_1().min_w_0().h_full().child(v_resizable("git-tool-window-height").with_state(&self.git_tool_split)
-                    .child(resizable_panel().size_range(px(160.)..px(4000.)).child(h_resizable("tool-windows-width").with_state(&self.tool_windows_width)
-                    .child(resizable_panel().visible(self.local_visible || self.project_visible || self.stash_open || self.comparison_visible).flex_none().size(px(300.)).size_range(px(240.)..px(700.))
+                    .child(resizable_panel().size_range(px(160.)..px(4000.)).child(h_resizable("tool-windows-width").with_state(tool_width)
+                    .child(resizable_panel().visible(tool_visible).flex_none().size(initial_width).size_range(px(240.)..px(700.))
                         .child(div().size_full().pr(px(6.)).child(div().relative().size_full().overflow_hidden().child(self.left_tool_windows(cx)).children(island_corners(true, cx)))))
                     .child(resizable_panel().child(v_flex().flex_1().min_w_0().h_full().child(self.git_toolbar(cx))
                     .child(div().flex_1().min_h_0().child(if let Some(tab) = self.active_file_index().and_then(|i| self.file_tabs.get(i)) {
@@ -1134,7 +1162,6 @@ impl Render for Review {
                                                             .when(!self.local, |panel| {
                                                                 // MainFrame's changes splitter starts at 70/30. The
                                                                 // retained panel size takes precedence after a drag.
-                                                                let sidebar = if self.local_visible || self.project_visible || self.stash_open || self.comparison_visible { 300. } else { 0. };
                                                                 let available = _window.viewport_size().width.as_f32() - sidebar - 94. - if self.branches_visible { 200. } else { 0. };
                                                                 panel.size(if navigation_scale < 1. { px(200. * navigation_scale) } else { px((available * 0.3).clamp(200., 560.)) })
                                                             })

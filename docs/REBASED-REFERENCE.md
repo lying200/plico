@@ -17201,3 +17201,53 @@ origin，11,477 个跟踪文件。PropertySource.java 和 PropertySourceTests.ja
   显示方法名和参数、所属类、模块及行号。Down、Enter 进入第二个声明第 8 行，
   后退回原位置，再打开按 Esc 取消。保留 Plico 的行高、完整位置悬停提示和部分结果
   标注，未复刻 Swing 的输入过滤。参数个数不能确定 Java 重载的具体运行时绑定。
+
+### 提交更改树与长路径
+
+Windows Rebased 1.1.20（262.10968.SNAPSHOT）英文深色，
+150% DPI、独立桌面和配置。以 spring-framework 的 PropertySource.java、PropertySourceTests.java
+原路径建临时 main@24dea442，推到本地 bare origin 后分别增加 2、3 个空行，索引干净。
+截图及焦点记录见 `artifacts/spring-align/ref-list/`。project → changes 为 Alt+0，选中
+Changes，顶栏为横向工具栏。打开稍后 IDE 自己生成的 .idea 在另一未跟踪组中。
+select、select-popup、checked、check-other、space、down 中单击只选中，文件名优先，
+次要路径为灰色反斜杠文本。超出视口时悬停会补出尾部，另有水平滚动条。逻辑行高 22、
+缩进 19、复选框 16。点其他行复选框同时选择该行，父组展示部分勾选，Space 切换范围。
+group-click、group-right、arrow、folder-right、folder-left、folder-enter、folder-space、
+expand、collapse 中单击组文字选中，箭头与 Enter 切换展开，左右方向键进出子树。
+options-popup、grouped、group-key 验证按目录分组及 Ctrl+Alt+P。enter、ctrl-d、open-double
+从文件行打开同组 Commit Diff 并聚焦编辑区。single-active 改选文件后复用该标签且焦点留树中；
+back-log2、single-log2 中回到 Log 再选文件，后台标签跟随但不切走 Log。esc 关闭 Diff。
+未实测合并冲突、带插件的工具栏、浅色及滚动手感。
+
+源码为 detachhead/rebased ce76b45f93425c39f2a211f1174e6679c9ece0aa，与安装包可能有差异。
+platform/vcs-impl 的 shared/src/com/intellij/openapi/vcs/changes/ChangesViewPanel.kt
+组合工具栏与可滚动树。ui/ChangesBrowserChangeNode.java::render、ChangesBrowserNode.java::
+appendParentPath 依次显示文件名和灰色相对路径。CommitChangesViewWithToolbarPanel.kt
+使用 IGNORE_ITEM_SELECTION，配合 platform-api 的 ExpandableItemsHandler.java 将行展开
+提示与键盘选中分开。ui/ChangesTreeCellRenderer.kt、ChangesTree.java::installCheckBoxClickHandler
+和 toggleChanges 将行选择和勾选分开，部分勾选切到全选。ui/ChangesTreeHandlers.kt 排除
+非叶节点 Enter 与勾选框双击。ChangesViewInputHandler 将文件打开与切换树节点分开。
+对应 src/com/intellij/openapi/vcs/changes/ChangesViewEditorDiffPreview.kt 复用变更页签，
+ChangesViewDiffPreviewProcessor.kt 跟踪树选择、在同组内导航并按身份回选文件。
+Plico 在 src/local_view.rs、src/local_changes.rs 和 src/keymap/catalog.rs 处理行选择与快捷键，
+src/ui/editor_tabs.rs 按本地提交范围复用已有标签。保留已有只读预览开关及提交保存流程。
+窄面板用文件名优先、路径省略及完整路径悬停提示替代跨窗延展，不引入 Swing 的独立浮窗。
+
+同一批 changes、narrow、enter、single-active 截图中，窗口缩到 1140 和 850 逻辑像素后
+Commit 栏都保留约 453 像素，文件标题为 Commit 加当前文件名。上述版本 platform/platform-impl
+的 com/intellij/openapi/wm/impl/WindowInfoImpl.kt 默认 weight 为 0.33，ToolWindowManagerImpl.kt
+加载已保存布局时恢复权重，原生没有写死 450。Plico 在 src/ui.rs 取接近样本的 450 作为
+Commit 初值，窄窗口保留右侧空间，手拖后通过独立 ResizableState 保留尺寸；项目树沿用原有状态。
+ChangesViewEditorDiffPreview.kt::getEditorTabName 对应 src/diff_tab.rs 的本地提交页签，
+src/local_view/tree.rs 只把相对路径显示为系统分隔符，不改变 Git 路径或索引。
+
+**Plico 实机复核**。沿用上文的隔离 Spring 工作区，截图相对 `artifacts/spring-align/`。
+
+- `zoom-tree-final/{list,first,check,second,enter,single,follow,ctrl-d,esc,double}.png`
+  展示初选更改组、方向键选文件、Space 切换勾选与父项半选。Enter、双击或 Ctrl+D
+  打开提交 Diff，单击另一行时复用该标签，焦点留树中，Esc 关闭 Diff。
+  同目录 grouped、left、branch、right、flat 为 Ctrl+Alt+P 分组和目录键盘折叠展开。
+  log-follows、refocus 复核在日志页改选时保持日志活动，Ctrl+D 后聚焦对应文件。
+  project、reopen 验证两个工具窗独立宽度。浅色 1230×900 的
+  `narrow-final/{list,checked,uncheck,grouped}.png` 保留完整文件名，路径按空间省略。
+  保留 Plico 的 Stash 页签及现有工具集。未验收拖动分隔条、滚轮手感及像素级一致性。

@@ -8,6 +8,60 @@ use std::{
 };
 
 type Plan = Model<Arc<Item>>;
+pub struct Approved {
+    pub(super) original: Plan,
+    pub(super) edited: Plan,
+}
+
+/// Keep the read-only dialog alive without parking a thread or holding a
+/// repository write lock while the user is editing the plan.
+pub struct PreviewReply {
+    owner: Requests,
+    original: Plan,
+    reply: mpsc::Receiver<Answer>,
+}
+impl PreviewReply {
+    pub fn open(preview: super::preview::Preview, token: Cancel) -> (Pending, Self) {
+        let owner = Requests::new(token.clone());
+        let (sender, reply) = mpsc::sync_channel(1);
+        owner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting = true;
+        let pending = Pending {
+            question: Question::Plan(preview.0.clone(), Default::default()),
+            reply: Some(sender),
+            state: Arc::downgrade(&owner.state),
+            generation: 0,
+            cancel: token,
+            stop: Cancel::default(),
+        };
+        (
+            pending,
+            Self {
+                owner,
+                original: preview.0,
+                reply,
+            },
+        )
+    }
+
+    pub fn poll(&self) -> std::task::Poll<Option<Approved>> {
+        use std::task::Poll;
+        if self.owner.cancel.cancelled() {
+            return Poll::Ready(None);
+        }
+        match self.reply.try_recv() {
+            Ok(Answer::Plan(edited)) => Poll::Ready(Some(Approved {
+                original: self.original.clone(),
+                edited,
+            })),
+            Err(mpsc::TryRecvError::Empty) => Poll::Pending,
+            _ => Poll::Ready(None),
+        }
+    }
+}
 pub enum Question {
     Plan(Plan, crate::editor::MessageEncoding),
     Noop,
@@ -17,6 +71,7 @@ pub enum Answer {
     Proceed,
 }
 struct State {
+    approved: Option<Approved>,
     pending: Option<Pending>,
     waiting: bool,
     closed: bool,
@@ -65,15 +120,26 @@ impl Pending {
 }
 impl Requests {
     pub fn new(cancel: Cancel) -> Self {
+        Self::with_approval(cancel, None)
+    }
+    pub fn with_approval(cancel: Cancel, approved: Option<Approved>) -> Self {
         Self {
             cancel,
             state: Arc::new(Mutex::new(State {
+                approved,
                 pending: None,
                 waiting: false,
                 closed: false,
                 generation: 0,
             })),
         }
+    }
+    pub(super) fn take_approved(&self) -> Option<Approved> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .approved
+            .take()
     }
     pub fn take_pending(&self) -> Option<Pending> {
         self.state
@@ -134,6 +200,7 @@ impl Requests {
     pub fn close(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
+        state.approved.take();
         state.pending.take();
     }
 }

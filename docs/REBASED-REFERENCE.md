@@ -17390,3 +17390,54 @@ Ctrl+S 后 21 处落盘检查全部通过，最终工作树干净。本组仅覆
 `final-block/{before,block,comment,undo-comment,undo-tab,redo-tab,duplicate,restore,saved}.png`
 在 main.ts 连续缩进、注释、撤销、重做、复制再撤销，继续输入只替换选中的两行。
 单栏 Diff 切回源文档后的继续输入和 12 组粘贴用 GPUI 测试验证，未使用系统剪贴板。
+
+## Git Log 操作响应与计划准备
+
+Windows 原生 Rebased 1.1.20（IC-262.10968.SNAPSHOT）深色，独立桌面 1400×1000。
+临时 LogLab 有 6 个线性提交，main@7b42f14，干净，选中第三行 Change 4（9d70649），
+右键点击已启用的操作。证据在 `artifacts/edit-basics/git-log/rebased/`。
+本地 bare 已有 origin/main 时 menu-click-popup 禁用交互式变基，空 bare 时
+second-ready-popup 两项均可用。首次菜单偶见精简状态，等待数据后重选行再打开。
+rebase-open-popup 中左侧按时间正序列出 4、5、6，右侧为文件与详情，底部开始和取消。
+首次 712 ms 激活，重开 203–293 ms；rebase-cancel 回到日志，HEAD 未动，未启动 git rebase。
+cherry-progress 中底部显示进度，未预先弹确认，second-cherry-open-popup 在执行后才聚焦冲突窗，
+显示来源与冲突文件。script.txt 为 UU，未点继续。原始事件、Git 跟踪和采样限制见同级 rebased.md。
+本次未在参考端验证合并历史、updateRefs 和实际开始变基，执行和恢复沿用前述专项对照。
+
+对照 Rebased 源码 ce76b45（与安装包构建号不同），plugins/git4idea/backend/src 下
+`rebase/log/GitInteractiveRebaseEntriesProvider.kt` 从具体 HEAD 回溯到目标，拒绝过时历史、
+合并、自动压缩和 updateRefs 等不适用场景。`rebase/interactive/GitInteractiveRebaseUsingLog.kt`
+先开计划，确认后校验真实 todo 条目，无法生成时保留传统 Git 路径。Plico 对应
+`src/interactive_rebase/` 和 `src/ui/interactive_rebase.rs`，实际改写仍由 Git 负责。
+`cherrypick/CherryPickProcess.kt` 与 platform/dvcs-impl 中 VcsCherryPickManager
+按仓库在后台执行，随后处理空提交和冲突。Plico 对应 `src/{project_sequence,cherry_pick}.rs`，
+减少重复查询，保留写入前检查及多仓库恢复。原版 Plico 对照见同级 todo1、conflict1 和 analysis.md。
+
+Plico 原生 Release 复测（1300×900，150% DPI，独立桌面，深色）。同一临时样本的独立副本，
+每次冷启动应用，等历史加载后右键，菜单出现后等 1.25 秒再点。从释放左键到 PrintWindow
+首次捕获弹窗，采样间隔约 100 ms，不含打开菜单的等待。证据根目录为
+`artifacts/edit-basics/git-log/`，每轮的 acceptance.log 记录构建哈希和前一帧时间。
+
+| 操作 | 原中位数 | 优化后三次（ms） | 新中位数 | 证据 |
+| --- | ---: | --- | ---: | --- |
+| 变基计划 | 6266 ms | 521、475、469 | 475 ms | fastTodo1 至 fastTodo3 |
+| 拣选至冲突窗 | 3680 ms | 1206、1147、1105 | 1147 ms | fastPick1 至 fastPick3 |
+
+各目录 menu.png 为行选中与右键入口，popup.png 为首屏，result.png 为详情加载后。
+计划顺序、文件面板和底部操作与参考一致，右侧详情异步补齐。Esc 后 3 次 HEAD 不变且工作区干净。
+fastReword/{editor,planned,completed}.png 验证首行修改消息、Ctrl+Enter 确认和开始变基，
+只显示一次计划，三条提交按序重写，父提交和最终文件树不变。拣选的弹窗显示真实冲突，
+关闭后均保留 script.txt 的 UU 状态。Plico 使用窗口内弹层，仍沿用现有状态栏与错误提示，
+未对齐参考端的独立窗口、逐提交进度文案及所有像素细节。分支归属尚未查完时菜单仍可能先可用，
+执行前重新检查保护规则。
+
+计划预览限 256 条以内、父链连续且无特殊指令的常规提交，根提交、合并、特殊配置及不完整历史
+沿用原 Git 编辑器流程。确认后在写锁内复核，并与 Git 的真实计划逐项比对，失配停止。
+拣选一次批量验证目标，执行前核对发布范围，超过 128 条通过标准输入保持单个有序队列。
+大批量传参在计时构建之后单独验证，tests/cherry_pick.rs 覆盖 1000 条的冲突、顺序和中止。
+
+另用 10000 条线性提交、32 个分支的临时仓库，首批加载 1000 条后点 Change 9998。
+large-todo 和 large-conflict 的 before、popup、result 及日志记录单次 608 ms 和 1142 ms。
+独立调用核心准备逻辑（无 UI、无写入，编译结束后各 3 轮，scale-idle.log），
+拣选 1、10、100、1000 个目标的中位数分别为 222、221、215、230 ms。
+变基 256 条可生成预览，257 条交回 Git。以上不代表大工作树或 WSL 下的完整执行时间。

@@ -3,7 +3,12 @@
 use super::*;
 use plico::{
     active_operation::{Kind, Phase},
-    interactive_rebase::{interaction::Requests as Plans, operation, prepare::Prepared},
+    interactive_rebase::{
+        interaction::{Approved, PreviewReply, Requests as Plans},
+        operation,
+        prepare::Prepared,
+        preview::Preview,
+    },
     published_commits::Protection,
 };
 
@@ -48,22 +53,60 @@ impl Review {
         let project = self.repo.path.clone();
         self.status_message = Some(t("Checking…").into());
         self.operation_task = cx.spawn_in(w, async move |this, wx| {
+            let worker_token = token.clone();
             let result = wx
                 .background_spawn(async move {
-                    Prepared::prepare(&repo, &target, Protection::Defaults, &token).map(Arc::new)
+                    Prepared::prepare(&repo, &target, Protection::Defaults, &worker_token).map(
+                        |prepared| {
+                            let preview = Preview::load(&prepared, &worker_token);
+                            (Arc::new(prepared), preview)
+                        },
+                    )
                 })
                 .await;
+            let mut interaction = super::git_interaction::Session::new(
+                id,
+                this.clone(),
+                plico::auth_request::Requests::new(token.clone()),
+                Vec::new(),
+            );
+            let result = match result {
+                Ok((prepared, Some(preview))) if !token.cancelled() => {
+                    let (pending, reply) = PreviewReply::open(preview, token);
+                    let _ = this.update(wx, |s, cx| {
+                        if s.operation.owns(id) {
+                            s.status_message = None;
+                            cx.notify();
+                        }
+                    });
+                    interaction.show_plan(pending, prepared.repository(), project.clone(), wx);
+                    loop {
+                        if let std::task::Poll::Ready(answer) = reply.poll() {
+                            break Ok(answer.map(|approved| (prepared, Some(approved))));
+                        }
+                        wx.background_executor()
+                            .timer(std::time::Duration::from_millis(35))
+                            .await;
+                    }
+                }
+                Ok((prepared, _)) => Ok(Some((prepared, None))),
+                Err(error) => Err(error),
+            };
             let _ = this.update_in(wx, |s, w, cx| {
-                let Some(cancelled) = s.finish_operation(id, cx) else {
+                let Some(cancelled) = interaction.finish(s, w, cx) else {
                     return;
                 };
-                if cancelled || s.repo.path != project {
+                if s.repo.path != project {
                     return;
                 }
                 s.status_message = None;
+                if cancelled {
+                    return;
+                }
                 match result {
                     Err(e) => crate::error_ui::show_details(e, "Rebase requires attention", w, cx),
-                    Ok(prepared) if prepared.initial() => {
+                    Ok(None) => (),
+                    Ok(Some((prepared, _))) if prepared.initial() => {
                         let owner = cx.entity().downgrade();
                         w.open_dialog(cx, move |dialog, _, _| {
                             let owner = owner.clone();
@@ -83,14 +126,21 @@ impl Review {
                                 .on_ok(move |_, w, cx| {
                                     let _ = owner.update(cx, |s, cx| {
                                         if s.repo.path == project {
-                                            s.execute_interactive_rebase(prepared.clone(), w, cx);
+                                            s.execute_interactive_rebase(
+                                                prepared.clone(),
+                                                None,
+                                                w,
+                                                cx,
+                                            );
                                         }
                                     });
                                     true
                                 })
                         });
                     }
-                    Ok(prepared) => s.execute_interactive_rebase(prepared, w, cx),
+                    Ok(Some((prepared, approved))) => {
+                        s.execute_interactive_rebase(prepared, approved, w, cx)
+                    }
                 }
             });
         });
@@ -98,6 +148,7 @@ impl Review {
     fn execute_interactive_rebase(
         &mut self,
         prepared: Arc<Prepared>,
+        approved: Option<Approved>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -106,7 +157,7 @@ impl Review {
         }
         if self.documents.pending(cx) {
             self.with_saved_documents(w, cx, move |s, w, cx| {
-                s.execute_interactive_rebase(prepared, w, cx)
+                s.execute_interactive_rebase(prepared, approved, w, cx)
             });
             return;
         }
@@ -137,8 +188,8 @@ impl Review {
         };
         let project = self.repo.path.clone();
         let repo = prepared.repository();
-        let directory_repo = repo.clone();
-        let plans = Plans::new(token.clone());
+        let directory = prepared.directory().to_owned();
+        let plans = Plans::with_approval(token.clone(), approved);
         let worker_plans = plans.clone();
         let requests = plico::auth_request::Requests::new(token.clone());
         let worker_requests = requests.clone();
@@ -163,18 +214,9 @@ impl Review {
         })
         .detach();
         self.operation_task = cx.spawn_in(w, async move |this, wx| {
-            let directory = wx
-                .background_spawn(
-                    async move { directory_repo.editor_directory(&Cancel::default()) },
-                )
-                .await;
-            let mut interaction = super::git_interaction::Session::new(
-                id,
-                this.clone(),
-                requests,
-                directory.as_ref().ok().cloned().into_iter().collect(),
-            )
-            .with_authentication();
+            let mut interaction =
+                super::git_interaction::Session::new(id, this.clone(), requests, vec![directory])
+                    .with_authentication();
             loop {
                 if let Some(pending) = plans.take_pending() {
                     interaction.show_plan(pending, repo.clone(), project.clone(), wx);

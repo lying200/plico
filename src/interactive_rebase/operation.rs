@@ -128,15 +128,25 @@ pub fn execute(
     let commit_editor = editor::command(helper, false).map_err(|e| e.to_string())?;
     let repo = prepared.repository();
     let mut session = Session::begin(&repo, token)?;
-    prepared.validate(protection, token)?;
-    let directory = repo.editor_directory(token)?;
-    if rebase_saved::read(&directory)?.is_some() {
-        return Err("Resolve pending saved changes before rebasing".into());
-    }
+    // These queries cannot write the index. Validate immediately before the
+    // first mutation, and again only if stashing intervenes.
     editor::validate_encodings(&repo, token).map_err(|e| e.to_string())?;
     let dirty = !repo
-        .text(&["status", "--porcelain", "--untracked-files=no"], token)?
+        .text(
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+            ],
+            token,
+        )?
         .is_empty();
+    prepared.validate(protection, token)?;
+    let directory = prepared.directory();
+    if rebase_saved::read(directory)?.is_some() {
+        return Err("Resolve pending saved changes before rebasing".into());
+    }
     let save = dirty.then(|| session.save("Plico: before interactive rebase", token, progress));
     let record = session.saved_oid().map(|stash| rebase_saved::Record {
         head: prepared.head().into(),
@@ -146,7 +156,7 @@ pub fn execute(
     });
     let mut recovery_error = record
         .as_ref()
-        .and_then(|record| rebase_saved::create(&directory, record).err());
+        .and_then(|record| rebase_saved::create(directory, record).err());
     let saved_ok = save.as_ref().is_none_or(|s| s.as_ref().is_ok_and(good));
     let (command, editor_error) = if !saved_ok {
         (
@@ -159,10 +169,16 @@ pub fn execute(
             None,
         )
     } else {
-        match prepared.validate(protection, token) {
+        let validated = if dirty {
+            prepared.validate(protection, token)
+        } else {
+            Ok(())
+        };
+        match validated {
             Err(error) => (Err(error), None),
             Ok(()) => match crate::rebase_editor::Router::start_interactive(
                 repo.clone(),
+                directory,
                 prepared.head().into(),
                 plans.clone(),
                 fallback.clone(),
@@ -210,7 +226,7 @@ pub fn execute(
     if session.saved_oid().is_none() {
         if let Some(record) = &record {
             if recovery_error.is_none() {
-                recovery_error = rebase_saved::remove(&directory, record).err();
+                recovery_error = rebase_saved::remove(directory, record).err();
             }
         }
     }

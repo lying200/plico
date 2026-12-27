@@ -237,3 +237,71 @@ fn selection_details_preserve_requested_order_zip_changes_and_ignore_worktree() 
         "uncommitted\n"
     );
 }
+
+#[test]
+fn same_tip_branch_shallow_recovery_and_git_directory_changes_invalidate_the_plan() {
+    let f = Fixture::new();
+    let root = f.commit("root");
+    let head = f.commit("head");
+    f.git(&["init", "--bare", "remote.git"]);
+    f.git(&["remote", "add", "origin", "./remote.git"]);
+    f.git(&["branch", "same-tip"]);
+    let repo = Repository::new(&f.0);
+    let token = Cancel::default();
+    let plan = Prepared::prepare(&repo, &head, Protection::Defaults, &token).unwrap();
+    let validate = || plan.validate(Protection::Defaults, &token);
+    assert_eq!(plan.directory(), repo.editor_directory(&token).unwrap());
+
+    f.git(&["checkout", "same-tip"]);
+    assert!(validate().is_err());
+    f.git(&["checkout", "main"]);
+    let shallow = plan.directory().join("shallow");
+    fs::write(&shallow, format!("{root}\n")).unwrap();
+    assert!(validate().is_err());
+    fs::remove_file(shallow).unwrap();
+    let pending = plico::commit_recovery::path(plan.directory());
+    fs::write(&pending, b"pending").unwrap();
+    assert!(validate().unwrap_err().contains("index recovery"));
+    fs::remove_file(pending).unwrap();
+    validate().unwrap();
+
+    f.git(&["init", "--separate-git-dir=relocated.git"]);
+    assert_ne!(plan.directory(), repo.editor_directory(&token).unwrap());
+    assert_eq!(f.text(&["rev-parse", "HEAD"]), head);
+    assert!(validate().is_err());
+}
+
+#[test]
+fn validation_rechecks_protection_and_unmerged_index_without_operation_markers() {
+    let f = Fixture::new();
+    f.write("file", "base");
+    let root = f.commit("root");
+    f.git(&["checkout", "-b", "side"]);
+    f.write("file", "theirs");
+    let theirs = f.commit("side");
+    f.git(&["checkout", "main"]);
+    f.write("file", "ours");
+    let ours = f.commit("main");
+    f.git(&["init", "--bare", "remote.git"]);
+    f.git(&["remote", "add", "origin", "./remote.git"]);
+    f.git(&["update-ref", "refs/remotes/origin/main", &root]);
+    let repo = Repository::new(&f.0);
+    let token = Cancel::default();
+    let unprotected = Protection::Explicit(&[]);
+    let plan = Prepared::prepare(&repo, &root, unprotected, &token).unwrap();
+    assert!(
+        plan.validate(Protection::Defaults, &token)
+            .unwrap_err()
+            .contains("protected branch origin/main")
+    );
+    plan.validate(unprotected, &token).unwrap();
+
+    f.git(&["read-tree", "-m", &root, &ours, &theirs]);
+    assert!(!f.git(&["ls-files", "--unmerged"]).is_empty());
+    assert!(
+        plan.validate(unprotected, &token)
+            .unwrap_err()
+            .contains("Finish the current Git operation")
+    );
+    assert_eq!(f.text(&["rev-parse", "HEAD"]), ours);
+}

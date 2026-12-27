@@ -29,14 +29,14 @@ impl Router {
     }
     pub(crate) fn start_interactive(
         repo: crate::git::Repository,
+        directory: &Path,
         head: String,
         plans: crate::interactive_rebase::interaction::Requests,
         fallback: Requests,
         token: Cancel,
     ) -> io::Result<Self> {
-        let directory = repo.editor_directory(&token).map_err(io::Error::other)?;
         Self::start_inner(
-            &directory,
+            directory,
             fallback,
             token,
             Some(Interactive { repo, head, plans }),

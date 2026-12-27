@@ -7,4 +7,5 @@ pub mod messages;
 pub mod model;
 pub mod operation;
 pub mod prepare;
+pub mod preview;
 pub mod todo;

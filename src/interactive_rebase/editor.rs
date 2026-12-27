@@ -187,7 +187,42 @@ pub fn handle(
     token: &Cancel,
 ) -> Result<Response, String> {
     use super::interaction::{Answer, Question};
-    match load(repo, document, token)? {
+    let input = load(repo, document, token)?;
+    if let Some(approved) = requests.take_approved() {
+        // Re-resolve Git's abbreviations and require the entire original
+        // sequence, not just the edited subset or matching display subjects.
+        let Input::Plan(plan) = input else {
+            return Err("Rebase todo changed; reopen the rebase plan".into());
+        };
+        let expected = approved.original.rows();
+        if plan.initial.iter().any(|e| e.command != Command::Pick)
+            || plan.model.rows().len() != expected.len()
+            || !plan
+                .model
+                .rows()
+                .iter()
+                .zip(expected)
+                .all(|(actual, original)| {
+                    actual.entry.entry.target == original.entry.entry.target
+                        && actual.entry.message == original.entry.message
+                })
+        {
+            return Err("Rebase todo changed; reopen the rebase plan".into());
+        }
+        let encoding =
+            crate::editor::MessageEncoding::load(repo, token).map_err(|e| e.to_string())?;
+        for row in approved.edited.rows() {
+            if let Action::Reword(message) = row.action() {
+                encoding.validate(message).map_err(|e| e.to_string())?;
+            }
+        }
+        if token.cancelled() || stop.cancelled() {
+            return Ok(Response::Cancelled);
+        }
+        plan.save(&approved.edited, document, head)?;
+        return Ok(Response::Saved);
+    }
+    match input {
         Input::Text => Ok(Response::Text),
         Input::Noop => match requests.ask(Question::Noop, stop)? {
             Some(Answer::Proceed) => {

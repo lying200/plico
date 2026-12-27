@@ -1736,6 +1736,138 @@ fn interactive_plan_bridge_rewrites_real_git_history_including_root() {
 }
 
 #[test]
+fn log_preview_is_readonly_and_applies_once_only_to_the_confirmed_history() {
+    use plico::{
+        git::Repository,
+        interactive_rebase::{
+            interaction::{Answer, PreviewReply, Question, Requests as PlanRequests},
+            model::Action,
+            operation,
+            prepare::Prepared,
+            preview::Preview,
+        },
+        operation_process::Progress,
+        published_commits::Protection,
+    };
+    use std::task::Poll;
+    let f = Fixture::new();
+    let helper = f.helper();
+    f.git(&["config", "core.hooksPath", "disabled-hooks"]);
+    for n in 0..4 {
+        fs::write(f.0.join("file"), format!("{n}\n")).unwrap();
+        f.git(&["add", "file"]);
+        f.git(&["commit", "-m", &format!("step {n}"), "-m", "body"]);
+    }
+    let repo = Repository::new(&f.0);
+    let token = Cancel::default();
+    let target = f.git(&["rev-parse", "HEAD~2"]);
+    let head = f.git(&["rev-parse", "HEAD"]);
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let p = Prepared::prepare(&repo, &target, Protection::Defaults, &token).unwrap();
+    let open = || PreviewReply::open(Preview::load(&p, &token).unwrap(), token.clone());
+    fs::write(f.0.join("file"), "local changes").unwrap();
+    let (pending, reply) = open();
+    assert!(reply.poll().is_pending());
+    drop(pending);
+    assert!(matches!(reply.poll(), Poll::Ready(None)));
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(f.git(&["stash", "list"]), "");
+    assert_eq!(
+        fs::read_to_string(f.0.join("file")).unwrap(),
+        "local changes"
+    );
+    assert!(!f.0.join(".git/rebase-merge").exists());
+    f.git(&["restore", "--", "file"]);
+    f.git(&["config", "rebase.updateRefs", "true"]);
+    assert!(Preview::load(&p, &token).is_none());
+    f.git(&["config", "rebase.updateRefs", "false"]);
+    f.git(&["config", "i18n.commitEncoding", "UTF-8"]);
+    f.git(&["config", "i18n.logOutputEncoding", "UTF8"]);
+    let approve = || {
+        let (pending, reply) = open();
+        let Question::Plan(model, _) = &pending.question else {
+            panic!("missing preview")
+        };
+        let mut edited = model.clone();
+        assert_eq!(model.rows().len(), 3);
+        assert_eq!(model.rows()[0].entry.entry.target, target);
+        assert_eq!(model.rows()[2].entry.entry.target, head);
+        assert!(
+            model.rows()[1]
+                .entry
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("body")
+        );
+        assert!(edited.set(&[1], Action::Reword("changed message\n".into())));
+        pending.answer(Answer::Plan(edited)).unwrap();
+        let Poll::Ready(Some(approval)) = reply.poll() else {
+            panic!("no reply")
+        };
+        PlanRequests::with_approval(token.clone(), Some(approval))
+    };
+    let run = |plans: &PlanRequests| {
+        let fallback = Requests::new(token.clone());
+        let progress = Progress::default();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                operation::execute(
+                    &p,
+                    false,
+                    &helper,
+                    Protection::Defaults,
+                    plans,
+                    &fallback,
+                    &token,
+                    &progress,
+                )
+            });
+            let _cancel_on_panic = CancelOnDrop(&token);
+            let start = Instant::now();
+            while !worker.is_finished() {
+                assert!(
+                    plans.take_pending().is_none(),
+                    "confirmed plan must not reopen"
+                );
+                assert!(fallback.take_pending().is_none(), "unexpected text prompt");
+                assert!(start.elapsed() < Duration::from_secs(30));
+                thread::sleep(Duration::from_millis(10));
+            }
+            worker.join().unwrap()
+        })
+    };
+    let stale = approve();
+    f.git(&["branch", "new-branch"]);
+    assert!(run(&stale).is_err());
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+    f.git(&["branch", "-D", "new-branch"]);
+    let mismatch = approve();
+    f.git(&["config", "rebase.rebaseMerges", "true"]);
+    let rejected = run(&mismatch).unwrap();
+    assert!(!rejected.succeeded());
+    assert!(
+        rejected
+            .editor_error
+            .as_deref()
+            .is_some_and(|e| e.contains("todo changed")),
+        "{}",
+        rejected.diagnostic()
+    );
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+    assert!(!f.0.join(".git/rebase-merge").exists());
+    f.git(&["config", "--unset", "rebase.rebaseMerges"]);
+    let report = run(&approve()).unwrap();
+    assert!(report.succeeded(), "{}", report.diagnostic());
+    assert_eq!(
+        f.git(&["log", "-1", "--format=%s", "HEAD~1"]),
+        "changed message"
+    );
+    assert_eq!(f.git(&["rev-parse", "HEAD^{tree}"]), tree);
+    assert!(!f.0.join(".git/rebase-merge").exists());
+}
+
+#[test]
 fn interactive_operation_preserves_dirty_index_and_restores_after_cancel_or_root_abort() {
     use plico::{
         git::Repository,

@@ -251,6 +251,77 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.apply_indent(IndentDirection::Outdent, block, window, cx);
     }
 
+    /// Only the suffix after the last tab affects alignment when a literal
+    /// tab spans an integral number of levels. Use Rope's character counts
+    /// and search for tabs by chunk, including on very long generated lines.
+    fn spaces_to_next_stop(&self, caret: usize, width: usize) -> usize {
+        let start = self.text.line_start_offset(self.text.offset_to_point(caret).row);
+        let prefix = self.text.slice(start..caret);
+        let stop = self.display_tab_width().max(1);
+        let mut at = prefix.len();
+        for chunk in prefix.chunks_at(at).0.reversed() {
+            at -= chunk.len();
+            if let Some(last) = chunk.rfind('\t') {
+                let column = if stop % width == 0 {
+                    prefix.slice(at + last + 1..).len_chars()
+                } else {
+                    prefix.chars().fold(0, |col, c| {
+                        if c == '\t' { col + stop - col % stop } else { col + 1 }
+                    })
+                };
+                return width - column % width;
+            }
+        }
+        width - prefix.len_chars() % width
+    }
+
+    /// Retain the existing prefix up to the target visual column. If the
+    /// target falls inside a tab, preserve the remaining columns as spaces.
+    fn block_indent_edit(
+        &self,
+        start: usize,
+        direction: IndentDirection,
+        unit: &str,
+    ) -> Option<(std::ops::Range<usize>, String)> {
+        let stop = self.display_tab_width().max(1);
+        let width = self.mode.tab_size().tab_size.max(1);
+        if direction == IndentDirection::Indent {
+            let mut at = start;
+            // Inserting spaces before a wider tab can leave the visible
+            // indentation unchanged. Append after the existing indent instead.
+            if self.is_code_editor() && width % stop != 0 {
+                at += self.text.chars_at(start).take_while(|c| matches!(c, ' ' | '\t')).count();
+            }
+            return Some((at..at, unit.to_owned()));
+        }
+        if !self.is_code_editor() {
+            return self.text.chars_at(start).take(unit.len()).eq(unit.chars())
+                .then(|| (start..start + unit.len(), String::new()));
+        }
+        let mut end = start;
+        let mut column = 0usize;
+        let advance = |col: usize, c: char| if c == '\t' { stop - col % stop } else { 1 };
+        for c in self.text.chars_at(start).take_while(|c| matches!(c, ' ' | '\t')) {
+            column += advance(column, c);
+            end += 1;
+        }
+        if end == start {
+            return None;
+        }
+        let target = column.saturating_sub(width);
+        let mut kept = 0;
+        let mut from = start;
+        for c in self.text.slice(start..end).chars() {
+            let next = kept + advance(kept, c);
+            if next > target {
+                break;
+            }
+            kept = next;
+            from += 1;
+        }
+        Some((from..end, " ".repeat(target - kept)))
+    }
+
     /// Apply an indent or outdent across all selections as one batch edit.
     ///
     /// A batch keeps the whole operation a single undo transaction (instead of
@@ -267,184 +338,175 @@ impl<M: InputModeKind> InputBaseState<M> {
             cx.propagate();
             return;
         }
+        if self.is_code_editor() && self.ime_marked_range.is_some() {
+            return;
+        }
 
-        let tab_indent = self.mode.tab_size().to_string();
-        let tab_len = tab_indent.len();
-
-        // Non-collapsed selections and explicit block operations indent whole lines.
-        let has_non_collapsed = self.selections.iter().any(|sel| !sel.is_collapsed());
-        let use_block = has_non_collapsed || block;
-
+        let tab = self.mode.tab_size();
+        let unit = tab.to_string();
         let before: Vec<CursorSelection> = self.selections.iter().copied().collect();
-
-        let (edits, new_selections) = if use_block {
-            self.compute_block_indent(direction, &tab_indent, tab_len)
+        let inline = direction == IndentDirection::Indent
+            && !block
+            && before.iter().all(CursorSelection::is_collapsed);
+        let mut edits = Vec::new();
+        if inline {
+            for sel in &before {
+                let caret = sel.cursor_offset();
+                let text = if self.is_code_editor() && !tab.hard_tabs {
+                    " ".repeat(self.spaces_to_next_stop(caret, tab.tab_size.max(1)))
+                } else {
+                    unit.to_string()
+                };
+                edits.push((caret..caret, text));
+            }
+            edits.sort_unstable_by_key(|(range, _)| range.start);
+            edits.dedup_by_key(|(range, _)| range.start);
         } else {
-            self.compute_inline_indent(direction, tab_len)
-        };
+            let mut rows: Vec<_> = before
+                .iter()
+                .flat_map(|sel| self.selected_rows(sel.start..sel.end))
+                .collect();
+            rows.sort_unstable();
+            rows.dedup();
+            for row in rows {
+                let start = self.text.line_start_offset(row);
+                if let Some(edit) = self.block_indent_edit(start, direction, &unit) {
+                    edits.push(edit);
+                }
+            }
+        }
 
         if edits.is_empty() {
             return;
         }
 
-        self.undo_manager.begin_transaction();
-        self.replace_text_in_ranges(&edits, window, cx);
-        self.selections.replace_all(new_selections);
-        let after: Vec<CursorSelection> = self.selections.iter().copied().collect();
-        self.undo_manager.record_selections(before, after);
-        self.undo_manager.commit_transaction();
-
-        self.scroll_to(self.cursor(), None, cx);
-        cx.notify();
-    }
-
-    /// Build the per-line edits and resulting selections for a block
-    /// indent/outdent across every selection.
-    fn compute_block_indent(
-        &self,
-        direction: IndentDirection,
-        tab_indent: &str,
-        tab_len: usize,
-    ) -> (Vec<(std::ops::Range<usize>, String)>, Vec<CursorSelection>) {
-        let mut rows: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        for sel in self.selections.iter() {
-            let start_row = self.text.offset_to_point(sel.start).row;
-            let end_row = self.text.offset_to_point(sel.end).row;
-            for row in start_row..=end_row {
-                rows.insert(row);
-            }
+        // Edits can differ in length. Track cumulative shifts once instead of
+        // scanning every edit for every cursor.
+        let mut shifts = Vec::with_capacity(edits.len() + 1);
+        let mut shift = 0isize;
+        shifts.push(shift);
+        for (range, text) in &edits {
+            shift += text.len() as isize - range.len() as isize;
+            shifts.push(shift);
         }
-
-        let mut rows: Vec<usize> = rows.into_iter().collect();
-        rows.sort_unstable();
-
-        let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-        for row in rows {
-            let line_start = self.text.line_start_offset(row);
-            match direction {
-                IndentDirection::Indent => {
-                    edits.push((line_start..line_start, tab_indent.to_string()));
-                }
-                IndentDirection::Outdent => {
-                    if self
-                        .text
-                        .slice(line_start..)
-                        .chars()
-                        .take(tab_indent.chars().count())
-                        .eq(tab_indent.chars())
-                    {
-                        edits.push((line_start..line_start + tab_len, String::new()));
-                    }
-                }
-            }
-        }
-
-        // Map both endpoints through every earlier edit, including edits belonging
-        // to other cursors. A point inside removed indentation stays on its line.
-        let map_offset = |offset: usize| match direction {
-            IndentDirection::Indent => {
-                offset + edits.partition_point(|(range, _)| range.start <= offset) * tab_len
-            }
-            IndentDirection::Outdent => {
-                let preceding = edits.partition_point(|(range, _)| range.end <= offset);
-                let partial = edits
-                    .get(preceding)
-                    .map_or(0, |(range, _)| offset.saturating_sub(range.start));
-                offset - preceding * tab_len - partial
-            }
+        let remap = |offset: usize, left: bool| {
+            let n = edits.partition_point(|(range, _)| {
+                range.start < offset || (!left && range.start == offset && range.is_empty())
+            });
+            let clamped = if n == 0 { offset } else { offset.max(edits[n - 1].0.end) };
+            clamped.saturating_add_signed(shifts[n])
         };
-        let new_selections = self
-            .selections
+        let after: Vec<_> = before
             .iter()
-            .map(|sel| {
-                let mut selection = *sel;
-                selection.start = map_offset(sel.start);
-                selection.end = map_offset(sel.end);
-                selection.column_anchor = None;
-                selection
+            .copied()
+            .map(|mut sel| {
+                let was_selected = self.is_code_editor() && !sel.is_empty();
+                let whole_lines = was_selected
+                    && self.text.offset_to_point(sel.start).column == 0
+                    && (sel.end == self.text.len() || self.text.offset_to_point(sel.end).column == 0);
+                sel.start = remap(sel.start, whole_lines);
+                sel.end = remap(sel.end, was_selected);
+                sel.column_anchor = None;
+                sel
             })
             .collect();
 
-        (edits, new_selections)
+        self.undo_manager.begin_transaction();
+        if self.replace_text_in_ranges(&edits, window, cx) {
+            self.selections.replace_all(after);
+            self.selections.merge_overlapping();
+            self.undo_manager.record_selections(before, self.selections.iter().copied().collect());
+            self.update_preferred_column();
+            self.scroll_to(self.cursor(), None, cx);
+            cx.notify();
+        }
+        self.undo_manager.commit_transaction();
     }
 
-    /// Build the per-cursor edits and resulting cursors for a collapsed inline
-    /// indent/outdent.
-    fn compute_inline_indent(
+    /// The exclusive end of a selection at column zero belongs to the prior line.
+    pub(crate) fn selected_rows(
         &self,
-        direction: IndentDirection,
-        tab_len: usize,
-    ) -> (Vec<(std::ops::Range<usize>, String)>, Vec<CursorSelection>) {
-        let tab_indent = self.mode.tab_size().to_string();
+        range: std::ops::Range<usize>,
+    ) -> std::ops::RangeInclusive<usize> {
+        let first = self.text.offset_to_point(range.start).row;
+        let end = self.text.offset_to_point(range.end);
+        let last = if self.is_code_editor() && end.row > first && end.column == 0 {
+            end.row - 1
+        } else {
+            end.row
+        };
+        first..=last
+    }
 
-        // The edit range for each cursor: an insertion point for indent, the
-        // removed range for a removable outdent.
-        let mut ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(self.selections.len());
-        for sel in self.selections.iter() {
-            let cursor = sel.cursor_offset();
-            match direction {
-                IndentDirection::Indent => ranges.push(cursor..cursor),
-                IndentDirection::Outdent => {
-                    let row = self.text.offset_to_point(cursor).row;
-                    let start = self.text.line_start_offset(row);
-                    if self
-                        .text
-                        .slice(start..)
-                        .chars()
-                        .take(tab_indent.chars().count())
-                        .eq(tab_indent.chars())
-                    {
-                        ranges.push(start..start + tab_len);
+    /// Paste a block relative to the insertion point. Keep the clipboard's
+    /// original leading whitespace, including any literal tabs.
+    pub(super) fn indent_pasted_block(&self, text: &str) -> Option<String> {
+        let (first, rest) = text.split_once('\n')?;
+        if !self.mode.is_smart_indent()
+            || self.ime_marked_range.is_some()
+            || first.trim().is_empty()
+            || rest.is_empty()
+        {
+            return None;
+        }
+        let anchor = self.active_selection().start;
+        let start = self.text.line_start_offset(self.text.offset_to_point(anchor).row);
+        let prefix = self.text.slice(start..anchor);
+        if prefix.len() == 0
+            || !prefix.chars().all(|c| matches!(c, ' ' | '\t'))
+            || self.mode.language_config()?.brackets.is_empty()
+        {
+            return None;
+        }
+        // Bound the expansion from a long run of leading whitespace pasted
+        // across many lines. Fall back to the unchanged block, never truncate.
+        let added = prefix.len().checked_mul(rest.lines().count())?;
+        if added > 1024 * 1024
+            || M::editing_syntax_context(self, anchor) != crate::input::SyntaxContext::Code
+        {
+            return None;
+        }
+        let prefix = prefix.to_string();
+        let mut out = String::with_capacity(text.len() + added);
+        out.push_str(first);
+        out.push('\n');
+        for line in rest.split_inclusive('\n') {
+            if !line.trim().is_empty() {
+                out.push_str(&prefix);
+            }
+            out.push_str(line);
+        }
+        Some(out)
+    }
+
+    pub(super) fn backspace_start(&self, offset: usize) -> usize {
+        if self.mode.is_smart_indent()
+            && self.ime_marked_range.is_none()
+            && offset > 0
+            && self.text.byte(offset - 1) == b' '
+        {
+            let start = self.text.line_start_offset(self.text.offset_to_point(offset).row);
+            let mut spaces = 0usize;
+            let mut column = 0usize;
+            let stop = self.display_tab_width().max(1);
+            for ch in self.text.slice(start..offset).chars() {
+                match ch {
+                    ' ' => {
+                        spaces += 1;
+                        column += 1;
                     }
+                    '\t' => {
+                        spaces = 0;
+                        column += stop - column % stop;
+                    }
+                    _ => return self.previous_boundary(offset),
                 }
             }
+            // Never remove a preceding literal tab to reach an intermediate column.
+            let indent = self.mode.tab_size().tab_size.max(1);
+            return offset - spaces.min(1 + (column - 1) % indent);
         }
-
-        // Build disjoint edits, dropping any that would overlap a previous one.
-        ranges.sort_by_key(|range| range.start);
-        let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-        let mut last_end: Option<usize> = None;
-        for range in ranges {
-            if let Some(last_end) = last_end {
-                if range.start < last_end {
-                    continue;
-                }
-            }
-            last_end = Some(range.end);
-            let text = match direction {
-                IndentDirection::Indent => tab_indent.to_string(),
-                IndentDirection::Outdent => String::new(),
-            };
-            edits.push((range, text));
-        }
-
-        // Shift every cursor by the surviving edits before (or at) it. Cursors
-        // whose own edit was dropped or not applicable keep their position.
-        let mut new_selections: Vec<CursorSelection> = Vec::with_capacity(self.selections.len());
-        for sel in self.selections.iter() {
-            let cursor = sel.cursor_offset();
-            let new_offset = match direction {
-                IndentDirection::Indent => {
-                    let inserted_before = edits
-                        .iter()
-                        .filter(|(range, _)| range.start <= cursor)
-                        .count();
-                    cursor + inserted_before * tab_len
-                }
-                IndentDirection::Outdent => {
-                    let removed_before: usize = edits
-                        .iter()
-                        .map(|(range, _)| range.end.min(cursor) - range.start.min(cursor))
-                        .sum();
-                    cursor - removed_before
-                }
-            };
-            let mut selection = CursorSelection::new(sel.id, new_offset, new_offset);
-            selection.column_anchor = None;
-            new_selections.push(selection);
-        }
-
-        (edits, new_selections)
+        self.previous_boundary(offset)
     }
 }
 

@@ -17312,3 +17312,40 @@ TypeScript 普通行后保留两空格，Python 的 if 后共八空格。未修�
 EditorConfig 用 ec4rs 1.2.0（Apache-2.0），只读取普通文件，最大 256 KiB，宽度 1–32。
 缺项时检查前 64 KiB 内最多 500 行，弱信号按语言默认。显式硬 Tab 每级插入一个制表符，
 按 tab_width 显示。设置在打开和文件移动时读取，未做外部配置热重载或新增状态栏控件。
+
+### 缩进按键与粘贴
+
+源码基准为 [detachhead/rebased ce76b45](https://github.com/detachhead/rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform)，
+不假定与本机 1.1.20 完全相同。实机记录见本节 EditLab。以下路径相对 platform。
+
+- `platform-impl/src/com/intellij/openapi/editor/actions/` 内，TabAction 读文档缩进配置，
+  软 Tab 到下个逻辑列制表位；IndentSelectionAction / UnindentSelectionAction 将止于下行行首的选区
+  视为不含该行，按行施加一个缩进级别并保留整行选择。见 ts-selection → ts-tab → ts-out。
+  `lang-impl/src/com/intellij/codeInsight/editorActions/` 的 SimpleIndentingBackspaceHandler 和
+  BackspaceHandler.getBackspaceUnindentPosition 仅在光标前全为空白时回退到上一个缩进位。
+  SmartIndentingBackspaceHandler 还可按语言格式服务跨行合并（见 backspace）。
+  Plico `vendor/gpui-base/src/input/{editor/indent,base/state}.rs` 采用前一种缩进模式、按文件配置，
+  不对行首仍有缩进的代码自动合行。多光标按原文计算、统一校验与撤销，保留单栏历史行保护。
+- 同路径 EnterAction 继承逻辑行首至插入点之间的缩进，EnterHandler 按语言补正，
+  enter/EnterBetweenBracesHandler 忽略括号内水平空白。见 py-enter、java-enter、ts-pair-split。
+  Plico 在 base/state.rs 与 editor/indent.rs 沿用配对内独立空行和语法缩进，
+  将 Enter 锚定到选区起点、使用已有 Tree-sitter 上下文识别尾注释和字符串，不启动格式服务。
+  作为有意差异，edge-py-enter 中 Rebased 对行末注释前的 Python 冒号未再加一级，
+  edge-ts-enter 中两括号间没有独立空行。Plico 识别冒号后的真实注释，并把括号间的水平空白替换成两次换行。
+- 同路径 PasteHandler 取选区起点或光标列为锚，DefaultTypingActionsExtension.indentPlainTextBlock
+  叠加锚点缩进，不预先抹除剪贴板的公共前缀，末尾换行不修改插入范围之外的行。
+  见 paste-anchor、paste-ts、paste-leading、paste-relative、paste-single。Plico 在同一输入层
+  仅在单光标、代码缩进区域按块补齐，保留前导 Tab 和行间相对缩进，避免向空白行追加空格。
+  保留多光标按行分配，单行、输入法组合和原文无缩进时不改排版。
+
+`platform/editor-ui-api/src/com/intellij/openapi/editor/EditorCoreUtil.java` 按列增减缩进再写回。
+Plico 用制表位计算混排宽度，调一级时尽量保留原前缀。单栏 Diff 在源文档中以一次事务接收多段编辑，
+避免每行单独撤销。跨只读范围的批量编辑拒绝整次操作。
+
+Plico 实机见 `artifacts/edit-basics/bench/first/{ts0,ts-selection,ts-tab,ts-out}.png`。
+选中 foo 行到下一行开头，Tab 仅给 foo 加两个空格，Shift+Tab 还原。
+`bench/second/` 以同一提交的独立副本加入短测试文件，在独立桌面以相同主题、DPI 验证。
+ts-boundary → ts-enter、py-boundary → py-enter 在行尾注释前分别是左花括号和冒号，
+下一行保存得到四、八个空格。pair-before → pair-enter → pair-undo 验证两个带间隙的花括号分行，
+Ctrl+Z 一次还原。tab-col1、tab-stop、tab-stop2、backspace 为列 1 开始 Tab、Tab、退格。
+相对粘贴、输入法与单栏批量撤销用 GPUI 桌面用例验证，未替换用户系统剪贴板。

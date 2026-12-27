@@ -49,7 +49,7 @@ impl UnifiedEditing {
                 let state = state.borrow();
                 state.valid
                     && !docs.locked()
-                    && working.read(cx).text().to_string() == state.source
+                    && working.read(cx).text() == state.source.as_str()
                     && edits
                         .iter()
                         .all(|(r, _)| state.projection.working_range(r.clone()).is_some())
@@ -58,20 +58,34 @@ impl UnifiedEditing {
             let working = source.clone();
             editor.set_edit_observer(move |edits, composition, window, cx| {
                 let mut state = state.borrow_mut();
+                // The guard validated the whole batch. Input delivers disjoint
+                // edits in descending order, so all mapped ranges still refer
+                // to the same pre-edit document. Keep IME on the single path.
+                let mut batch = Vec::new();
                 for (range, text) in edits {
                     let Some(mapped) = state.projection.apply_edit(range.clone(), text) else {
                         state.valid = false;
                         return;
                     };
-                    working.update(cx, |s, cx| {
-                        s.apply_projected_edit(mapped.clone(), text, composition, window, cx)
-                    });
-                    state.source.replace_range(mapped, text);
+                    state.source.replace_range(mapped.clone(), text);
+                    if edits.len() == 1 {
+                        working.update(cx, |s, cx| {
+                            s.apply_projected_edit(mapped, text, composition, window, cx)
+                        });
+                    } else {
+                        batch.push((mapped, (*text).to_owned()));
+                    }
+                }
+                if !batch.is_empty()
+                    && !working.update(cx, |s, cx| s.apply_projected_batch(&batch, window, cx))
+                {
+                    state.valid = false;
+                    return;
                 }
                 state.composing = composition;
                 // An unexpected source-side transformation must not leave an
                 // editable mapping pointing at different text.
-                state.valid = working.read(cx).text().to_string() == state.source;
+                state.valid = working.read(cx).text() == state.source.as_str();
             });
             let state = mapping.clone();
             let working = source.clone();
@@ -390,6 +404,59 @@ mod tests {
                     .h_full(),
             )
         }
+    }
+    #[gpui::test]
+    fn projected_indent_inherits_document_settings_and_undo_is_atomic(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui::component::init);
+        let text = "one\ntwo\nthree\n";
+        let file =
+            DiffFile::from_sources(Some(("a", "deleted\none\ntwo\nthree\n")), Some(("a", text)))
+                .unwrap();
+        let mut state = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let source = cx.new(|cx| {
+                EditorState::new(w, cx)
+                    .tab_size(gpui::component::input::TabSize {
+                        tab_size: 3,
+                        hard_tabs: false,
+                    })
+                    .with_display_tab_width(6)
+                    .default_value(text)
+            });
+            let view = UnifiedEditing::new(
+                &file,
+                DiffSide::Modified,
+                source.clone(),
+                Documents::default(),
+                "typescript",
+                w,
+                cx,
+            );
+            let probe = cx.new(|_| Probe(view.editor.clone()));
+            state = Some((source, view));
+            Root::new(probe, w, cx)
+        });
+        let (source, view) = state.unwrap();
+        let display = view.editor.clone();
+        cx.run_until_parked();
+        cx.update(|w, cx| display.update(cx, |e, cx| e.focus(w, cx)));
+        display.update(cx, |e, cx| {
+            assert_eq!(e.display_tab_width(), 6);
+            assert_eq!(e.text().to_string(), "deleted\none\ntwo\nthree\n");
+            e.set_selected_range(0..16, cx)
+        });
+        cx.simulate_keystrokes("tab");
+        assert_eq!(source.read_with(cx, |s, _| s.text().to_string()), text);
+        display.update(cx, |e, cx| e.set_selected_range(8..16, cx));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(
+            source.read_with(cx, |s, _| s.text().to_string()),
+            "   one\n   two\nthree\n"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(source.read_with(cx, |s, _| s.text().to_string()), text);
     }
     #[gpui::test]
     fn left_working_projection_edits_shared_source_and_protects_fixed_rows(

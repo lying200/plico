@@ -1,6 +1,8 @@
 //! The tree emits intent. Review owns the save barrier and operation lifetime.
 mod dialog;
 #[cfg(all(test, feature = "desktop-tests"))]
+mod indentation_tests;
+#[cfg(all(test, feature = "desktop-tests"))]
 mod tests;
 
 use super::*;

@@ -1710,88 +1710,102 @@ impl<M: InputModeKind> InputBaseState<M> {
         logical_end
     }
 
-    /// Get indent string of next line.
-    ///
-    /// To get current and next line indent, to return more depth one.
-    pub(super) fn indent_of_next_line(&mut self) -> String {
-        self.indent_of_next_line_at(self.cursor())
-    }
-
-    /// Get indent string of the next line, relative to the given `offset`.
-    pub(super) fn indent_of_next_line_at(&mut self, offset: usize) -> String {
-        if self.is_single_line() {
-            return "".into();
+    /// Always use the logical line, even when the editor soft-wraps it.
+    fn indent_of_next_line_at(&self, offset: usize) -> String {
+        let row = self.text.offset_to_point(offset).row;
+        let start = self.text.line_start_offset(row);
+        let mut indent: String = self.text.slice(start..offset).chars()
+            .take_while(|c| matches!(c, ' ' | '\t'))
+            .collect();
+        if !self.mode.is_smart_indent() || self.ime_marked_range.is_some() {
+            return indent;
         }
+        let Some(rules) = self.mode.language_config() else {
+            return indent;
+        };
 
-        let mut current_indent = String::new();
-        let mut next_indent = String::new();
-        let line_end_affinity = self.line_end_affinity_at(offset);
-        let current_line_start_pos = self.start_of_line_at(offset, line_end_affinity);
-        let next_line_start_pos = self.end_of_line_at(offset, line_end_affinity);
-        for c in self.text.slice(current_line_start_pos..).chars() {
-            if !c.is_whitespace() {
-                break;
-            }
-            if c == '\n' || c == '\r' {
-                break;
-            }
-            current_indent.push(c);
-        }
-
-        for c in self.text.slice(next_line_start_pos..).chars() {
-            if !c.is_whitespace() {
-                break;
-            }
-            if c == '\n' || c == '\r' {
-                break;
-            }
-            next_indent.push(c);
-        }
-
-        if next_indent.len() > current_indent.len() {
-            return next_indent;
-        }
-
-        // Smart indent: one extra level after lines ending with a trigger.
-        // Skipped inside strings and comments: the trigger is literal text.
-        if let Some(rules) = self.mode.language_config() {
-            if self.mode.is_smart_indent()
-                && M::editing_syntax_context(self, offset) == crate::input::SyntaxContext::Code
-            {
-                let line_before: String = self
-                    .text
-                    .slice(current_line_start_pos..offset)
-                    .chars()
-                    .collect();
-                if rules.opens_indent(line_before.trim_end()) {
-                    let tab = self.mode.tab_size();
-                    if tab.hard_tabs {
-                        current_indent.push('\t');
-                    } else {
-                        for _ in 0..tab.tab_size {
-                            current_indent.push(' ');
-                        }
-                    }
+        // Bound temporary text even on minified sources. Query the parser
+        // only for likely triggers, not on every ordinary line break.
+        const CONTEXT: usize = 8192;
+        let from = self.text.clip_offset(start.max(offset.saturating_sub(CONTEXT)), Bias::Right);
+        let before = self.text.slice(from..offset).to_string();
+        let code = |pos| M::editing_syntax_context(self, pos) == crate::input::SyntaxContext::Code;
+        let opens = |s: &str| {
+            let s = s.trim_end();
+            rules.opens_indent(s) && code(from + s.len())
+        };
+        // A trailing comment does not cancel an actual block opener. Check
+        // both sides so "// {" and markers inside strings stay inert.
+        let trailing_comment = || {
+            ["//", "#", "/*"].iter().any(|marker| {
+                before.rsplit_once(*marker).is_some_and(|(prefix, _)| {
+                    opens(prefix) && M::editing_syntax_context(self, from + prefix.len() + 1)
+                        == crate::input::SyntaxContext::Comment
+                })
+            })
+        };
+        let tab = self.mode.tab_size();
+        if opens(&before) || trailing_comment() {
+            indent.push_str(&tab.to_string());
+        } else if offset < self.text.line_end_offset(row) {
+            let to = self.text.clip_offset(
+                self.text.line_end_offset(row).min(offset + CONTEXT), Bias::Left,
+            );
+            let after = self.text.slice(offset..to).to_string();
+            let closing_bracket = !before.trim().is_empty() && rules.brackets.iter().any(|p| {
+                !p.close.is_empty() && p.open != p.close && after.starts_with(p.close.as_ref())
+            });
+            if (rules.closes_indent(&after) || closing_bracket) && code(offset) {
+                if indent.ends_with('\t') {
+                    indent.pop();
                 } else {
-                    let line_after = self.text.slice(offset..next_line_start_pos).to_string();
-                    if rules.closes_indent(&line_after) {
-                        let tab = self.mode.tab_size();
-                        if current_indent.ends_with('\t') {
-                            current_indent.pop();
-                        } else {
-                            for _ in 0..tab.tab_size {
-                                if !current_indent.ends_with(' ') {
-                                    break;
-                                }
-                                current_indent.pop();
-                            }
-                        }
-                    }
+                    let spaces = indent.bytes().rev().take_while(|c| *c == b' ').count();
+                    indent.truncate(indent.len() - spaces.min(tab.tab_size));
                 }
             }
         }
+        indent
+    }
 
-        current_indent
+    /// Split the gap between a matching pair and place the caret inside.
+    /// A projection guard can reject the edit, in which case the caret stays put.
+    fn split_indent_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.mode.is_smart_indent()
+            || !self.active_selection().is_empty()
+            || self.ime_marked_range.is_some()
+        {
+            return false;
+        }
+        let Some(rules) = self.mode.language_config() else {
+            return false;
+        };
+        let off = self.cursor();
+        let start = off - self.text.chars_at(off).reversed()
+            .take_while(|c| matches!(c, ' ' | '\t')).count();
+        let end = off + self.text.chars_at(off)
+            .take_while(|c| matches!(c, ' ' | '\t')).count();
+        let pair = rules.brackets.iter().any(|p| {
+            !p.open.is_empty() && !p.close.is_empty() && p.open != p.close
+                && self.text_before_matches(start, p.open.as_ref())
+                && self.text_after_matches(end, p.close.as_ref())
+        });
+        if !pair || M::editing_syntax_context(self, off) != crate::input::SyntaxContext::Code {
+            return false;
+        }
+
+        let line = self.text.offset_to_point(start).row;
+        let indent: String = self.text.slice_line(line).chars()
+            .take_while(|c| matches!(c, ' ' | '\t')).collect();
+        let unit = self.mode.tab_size().to_string();
+        let replacement = format!("\n{indent}{unit}\n{indent}");
+        let before = *self.active_selection();
+        if self.replace_text_in_ranges(&[(start..end, replacement)], window, cx) {
+            self.set_cursor_to(start + 1 + indent.len() + unit.len());
+            self.update_preferred_column();
+            self.undo_manager.record_selections(vec![before], vec![*self.active_selection()]);
+            self.pause_blink_cursor(cx);
+        }
+        true
     }
 
     /// Delete every selection as one batch. Collapsed cursors are first
@@ -2008,7 +2022,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.delete_selections(
             false,
             EditIntent::Backspace,
-            |s, offset| s.previous_boundary(offset)..offset,
+            |s, offset| s.backspace_start(offset)..offset,
             window,
             cx,
         );
@@ -2120,7 +2134,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(selections.len());
                 for sel in &selections {
                     let indent = if self.is_code_editor() {
-                        self.indent_of_next_line_at(sel.cursor_offset())
+                        self.indent_of_next_line_at(sel.start)
                     } else {
                         String::new()
                     };
@@ -2130,73 +2144,13 @@ impl<M: InputModeKind> InputBaseState<M> {
                 self.replace_text_in_ranges(&edits, window, cx);
                 self.pause_blink_cursor(cx);
             } else {
-                // Bracket split: Enter between `{|}` produces `{\n  \n}`
-                // with the cursor on the middle line. Controlled by smart_indent,
-                // independently of automatic closing.
-                // Skipped inside strings and comments: splitting there would
-                // restructure literal text.
-                let mut split = false;
-                if self.is_code_editor() && self.active_selection().is_empty() {
-                    if let Some(rules) = self.mode.language_config() {
-                        if self.mode.is_smart_indent()
-                            && M::editing_syntax_context(self, self.cursor())
-                                == crate::input::SyntaxContext::Code
-                        {
-                            let off = self.cursor();
-                            let is_pair = rules.brackets.iter().any(|p| {
-                                !p.open.is_empty()
-                                    && !p.close.is_empty()
-                                    && p.open != p.close
-                                    && self.text_before_matches(off, p.open.as_ref())
-                                    && self.text_after_matches(off, p.close.as_ref())
-                            });
-                            if is_pair {
-                                // Base indent: leading whitespace only.
-                                let line_end_affinity = self.line_end_affinity_at(off);
-                                let line_start = self.start_of_line_at(off, line_end_affinity);
-                                let mut indent = String::new();
-                                for c in self.text.slice(line_start..).chars() {
-                                    if !c.is_whitespace() || c == '\n' || c == '\r' {
-                                        break;
-                                    }
-                                    indent.push(c);
-                                }
-                                // Extra level only with smart indent enabled.
-                                let mut inner = indent.clone();
-                                if self.mode.is_smart_indent() {
-                                    let tab = self.mode.tab_size();
-                                    if tab.hard_tabs {
-                                        inner.push('\t');
-                                    } else {
-                                        for _ in 0..tab.tab_size {
-                                            inner.push(' ');
-                                        }
-                                    }
-                                }
-                                let new_line_text = format!("\n{inner}\n{indent}");
-                                self.replace_text_in_range_silent(None, &new_line_text, window, cx);
-                                self.set_cursor_to(off + 1 + inner.len());
-                                self.update_preferred_column();
-                                let cursors = self.selections.iter().copied().collect::<Vec<_>>();
-                                self.undo_manager
-                                    .record_selections(cursors.clone(), cursors);
-                                self.pause_blink_cursor(cx);
-                                split = true;
-                            }
-                        }
-                    }
-                }
-                if !split {
-                    // Get current line indent
+                if !self.split_indent_pair(window, cx) {
                     let indent = if self.is_code_editor() {
-                        self.indent_of_next_line()
+                        self.indent_of_next_line_at(self.active_selection().start)
                     } else {
-                        "".to_string()
+                        String::new()
                     };
-
-                    // Add newline and indent
-                    let new_line_text = format!("\n{}", indent);
-                    self.replace_text_in_range_silent(None, &new_line_text, window, cx);
+                    self.replace_text_in_range_silent(None, &format!("\n{indent}"), window, cx);
                     self.pause_blink_cursor(cx);
                 }
             }
@@ -2925,15 +2879,22 @@ impl<M: InputModeKind> InputBaseState<M> {
         if !self.selections.is_single() {
             self.selections.merge_overlapping();
         }
-        let lines: Vec<String> = new_text.split('\n').map(|s| s.to_string()).collect();
+        if self.is_code_editor() && new_text.contains('\r') {
+            new_text = new_text.replace("\r\n", "\n").replace('\r', "\n");
+        }
         let count = self.selections.len();
-        if count > 1 && lines.len() == count {
+        if count == 1 {
+            if let Some(block) = self.indent_pasted_block(&new_text) {
+                new_text = block;
+            }
+            self.replace_text_in_range_silent(None, &new_text, window, cx);
+        } else if new_text.split('\n').count() == count {
             let mut selections: Vec<CursorSelection> = self.selections.iter().copied().collect();
             selections.sort_by_key(|sel| sel.start);
             let edits: Vec<(Range<usize>, String)> = selections
                 .iter()
-                .zip(lines)
-                .map(|(sel, line)| (sel.start..sel.end, line))
+                .zip(new_text.split('\n'))
+                .map(|(sel, line)| (sel.start..sel.end, line.to_owned()))
                 .collect();
             self.replace_text_in_ranges(&edits, window, cx);
         } else {
@@ -11399,6 +11360,17 @@ impl InputBaseState<crate::input::EditorMode> {
     /// Apply Undo (`true`) or Redo (`false`) in this document's own history.
     pub fn step_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.replay_history(undo, window, cx);
+    }
+
+    /// Propagate one multi-range operation from a projection into this
+    /// document's undo history, using pre-edit byte coordinates.
+    pub fn apply_projected_batch(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.replace_text_in_ranges(edits, window, cx)
     }
 
     /// Apply a projected editor's normalized source edit without generating

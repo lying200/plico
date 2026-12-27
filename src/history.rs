@@ -79,7 +79,7 @@ pub fn read_branches(
     let roots = match fixed {
         Some(roots) => roots.to_vec(),
         None => {
-            repo.snapshot_branches_with_inputs(&inputs, branches, 0, 1, None, None, token)?
+            repo.history_layout_metadata(&inputs, branches, 0, 1, None, token)?
                 .tips
         }
     };
@@ -93,13 +93,12 @@ pub fn read_branches(
                     return Err("Cancelled".into());
                 }
                 let count = HISTORY_PAGE.min(offset - skipped);
-                let page = repo.snapshot_branches_with_inputs(
+                let page = repo.history_layout_metadata(
                     &inputs,
                     branches,
                     skipped,
                     count,
                     Some(&roots),
-                    None,
                     token,
                 )?;
                 if page.commits.is_empty() {
@@ -169,7 +168,7 @@ pub fn read_branches_filtered(
     // Path simplification may change traversal order and parent IDs. Select IDs
     // through Git's structure query, then use the complete graph for display.
     let snapshot = if path_filter {
-        repo.snapshot_branches_with_inputs(&inputs, branches, 0, 1, fixed, None, token)?
+        repo.history_layout_metadata(&inputs, branches, 0, 1, fixed, token)?
     } else {
         repo.snapshot_branches_with_inputs(
             &inputs,
@@ -248,7 +247,7 @@ fn read_hashes(
     fixed: Option<&[String]>,
     token: &Cancel,
 ) -> Result<Option<Window>, String> {
-    let initial = repo.snapshot_branches_with_inputs(inputs, &[], 0, 1, fixed, None, token)?;
+    let initial = repo.history_layout_metadata(inputs, &[], 0, 1, fixed, token)?;
     let topology = read_topology(repo, &initial.tips, token)?;
     let matched = hash_matches(repo, &initial.tips, &topology, hashes, token)?;
     if matched.is_empty() {

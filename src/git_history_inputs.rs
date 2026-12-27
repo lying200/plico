@@ -119,13 +119,27 @@ impl Repository {
             "refs/heads", "refs/remotes", "refs/tags", "refs/replace",
         ], token)?;
         let remotes = self.review_text(&["remote"], token)?;
-        let head = self.observed_head(token)?;
-        // No HEAD=* row exists on an unborn branch. Preserve symbolic HEAD as
-        // an independent input rather than misclassifying it as detached.
-        let branch = self
-            .review_branch(token)?
-            .and_then(|v| v.strip_prefix("refs/heads/").map(str::to_owned));
-        let shallow = self.review_boundaries(token)?;
+        // One rev-parse supplies HEAD, its attachment and the shallow flag.
+        // WSL retains its Linux Git transport; unborn HEAD and unusual refs
+        // retain the independent symbolic-ref and optional HEAD queries.
+        #[cfg(windows)]
+        let native = super::wsl::location(&self.path).is_none();
+        #[cfg(not(windows))]
+        let native = true;
+        let (head, branch, shallow) = match native.then(|| self.worktree_head(token)) {
+            Some(Ok((_, head, branch, shallow))) => (
+                Some(head),
+                branch,
+                self.boundaries(shallow, super::ReadMode::Review, token)?,
+            ),
+            _ if token.cancelled() => return Err("Cancelled".into()),
+            _ => (
+                self.observed_head(token)?,
+                self.review_branch(token)?,
+                self.review_boundaries(token)?,
+            ),
+        };
+        let branch = branch.and_then(|v| v.strip_prefix("refs/heads/").map(str::to_owned));
         if token.cancelled() {
             return Err("Cancelled".into());
         }

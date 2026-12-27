@@ -268,7 +268,6 @@ impl Review {
         self.branch_search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.limit = git::HISTORY_PAGE;
-        self.load_initial_history(cx);
         self.start_auto_refresh(window, cx);
         self.focus.focus(window, cx);
     }
@@ -309,12 +308,12 @@ impl Review {
             return;
         }
         let offset = self.log.offset().saturating_sub(git::HISTORY_MAX);
-        self.reload_history(false, false, Some(offset), false, cx);
+        self.reload_history(false, false, Some(offset), false, None, cx);
     }
     /// A filter is a new Log query, not a repository-change notification.
     pub(super) fn refresh_log_filter(&mut self, cx: &mut Context<Self>) {
         self.history_count.invalidate();
-        self.reload_history(false, false, None, false, cx);
+        self.reload_history(false, false, None, false, None, cx);
     }
     pub(super) fn refresh_impl(
         &mut self,
@@ -338,7 +337,7 @@ impl Review {
                 view.update(cx, |s, cx| s.refresh(cx));
             }
         }
-        self.reload_history(more, preserve, requested_offset, !more, cx);
+        self.reload_history(more, preserve, requested_offset, !more, None, cx);
     }
     /// A completed reference observation proved HEAD, checkout and replacements
     /// unchanged. Worktree/configuration/membership events have separate owners;
@@ -356,11 +355,15 @@ impl Review {
         // Retention across reference changes requires a complete interpretation
         // epoch. Keep the existing conservative policy for this root for now.
         self.details_cache.invalidate_repository(&root);
-        self.reload_history(false, true, None, true, cx);
+        self.reload_history(false, true, None, true, None, cx);
     }
-    pub(super) fn load_initial_history(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_initial_history(
+        &mut self,
+        initial: plico::worktree_events::InitialHistory,
+        cx: &mut Context<Self>,
+    ) {
         // ProjectRoots::with_store already started the initial discovery.
-        self.reload_history(false, false, None, true, cx);
+        self.reload_history(false, false, None, true, Some(initial), cx);
     }
     fn reload_history(
         &mut self,
@@ -368,6 +371,7 @@ impl Review {
         preserve: bool,
         requested_offset: Option<usize>,
         observe_references: bool,
+        startup: Option<plico::worktree_events::InitialHistory>,
         cx: &mut Context<Self>,
     ) {
         if !self.local
@@ -445,6 +449,11 @@ impl Review {
                 };
                 let (result, graph_model, observation) = cx
                     .background_spawn(async move {
+                        if let Some(initial) = startup
+                            && !local
+                        {
+                            initial.capture(&repo, &token);
+                        }
                         let mut result = if local {
                             repo.local_changes(&token).map(|f| (None, Some(f)))
                         } else if let Some(filter) = &text_filter {

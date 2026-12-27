@@ -737,9 +737,12 @@ fn default_history_interleaves_branch_dates_without_breaking_paged_graph() {
     let b2 = make("b2", 5, &[&b1]);
     let merge = make("merge", 6, &[&a2, &b2]);
     f.git(&["update-ref", "refs/heads/main", &merge]);
+    f.git(&["tag", "old-tip", &b2]);
     let repo = f.repo();
     let token = Cancel::default();
     let all = repo.snapshot(None, 20, None, &token).unwrap();
+    assert_eq!(all.tips.len(), 2);
+    assert_eq!(all.included_in_head.len(), 6);
     assert_eq!(
         all.commits
             .iter()
@@ -751,6 +754,7 @@ fn default_history_interleaves_branch_dates_without_breaking_paged_graph() {
     for offset in [0, 2, 4] {
         let page =
             plico::history::read(&repo, None, offset, 2, Some(&all.tips), None, &token).unwrap();
+        assert_eq!(page.snapshot.included_in_head.len(), 2);
         assert_eq!(
             format!("{:?}", page.rows),
             format!("{:?}", &full[offset..offset + 2])
@@ -1362,6 +1366,19 @@ fn many_history_roots_keep_one_ordered_walk_and_frozen_paging() {
     let tips = &first.tips;
     assert_eq!(tips.len(), 1005);
     assert!(first.more);
+    // An explicit selection exceeds the Windows argument budget too. It
+    // must neither follow parents nor reorder the caller's non-date order.
+    let mut selected = tips[..1000].to_vec();
+    selected.rotate_left(333);
+    let explicit = repo.snapshot_commits(&selected, tips, &token).unwrap();
+    assert!(explicit.commits.iter().map(|c| &c.id).eq(&selected));
+    assert!(!explicit.more);
+    assert!(
+        repo.snapshot_commits(&[], tips, &token)
+            .unwrap()
+            .commits
+            .is_empty()
+    );
     assert!(
         first
             .commits

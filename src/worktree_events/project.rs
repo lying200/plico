@@ -35,8 +35,39 @@ pub struct Notice {
     pub root: PathBuf,
     pub batch: Batch,
     pub poll_documents: bool,
+    // Schedule seeds every consumer once, even with an empty watcher queue.
+    // An actual full invalidation must still supersede the startup read.
+    initial_scan: bool,
 }
 impl ProjectEvents {
+    /// Only the first observation of the primary root can match a startup
+    /// read. Do not suppress the notice for documents, diffs or ignore rules.
+    pub fn needs_history_refresh(
+        &self,
+        notices: &[Notice],
+        primary: &std::path::Path,
+        initial: &mut Option<super::InitialHistory>,
+    ) -> bool {
+        let mut refresh = false;
+        for notice in notices {
+            let batch = &notice.batch;
+            refresh |= batch.shallow || batch.interpretation;
+            if batch.configuration {
+                let unchanged = notice.root == primary
+                    && initial.take().is_some_and(|baseline| {
+                        self.roots
+                            .get(primary)
+                            .is_some_and(|root| baseline.matches(primary, &root.configuration))
+                    });
+                refresh |= !unchanged
+                    || (batch.all && !notice.initial_scan)
+                    || batch.refs
+                    || batch.membership;
+            }
+        }
+        refresh
+    }
+
     /// Run off the UI thread. Retain unchanged watchers, release removed ones,
     /// and use polling for roots whose watcher could not be installed.
     pub fn reconcile(&mut self, repositories: &[Repository], token: &Cancel) -> Result<(), String> {
@@ -85,6 +116,7 @@ impl ProjectEvents {
                     observed.binding.requested = true;
                     observed.binding.reinstall |= batch.all;
                 }
+                let initial_scan = observed.schedule.initial && !batch.all;
                 let poll_documents = observed.schedule.advance(&mut batch, now);
                 batch.all |= observed.binding.pending;
                 batch.interpretation |= observed.binding.pending;
@@ -96,6 +128,7 @@ impl ProjectEvents {
                     root: root.clone(),
                     batch,
                     poll_documents,
+                    initial_scan,
                 })
             })
             .collect()
@@ -253,6 +286,7 @@ impl ProjectEvents {
                         ..Default::default()
                     },
                     poll_documents: false,
+                    initial_scan: false,
                 });
             }
         }
@@ -290,6 +324,63 @@ pub(super) fn is_network_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn initial_history_skips_only_an_identical_configuration_on_first_delivery() {
+        use crate::worktree_events::{InitialHistory, configuration::tests::Fixture};
+        let fixture = Fixture::new();
+        let repo = Repository::new(&fixture.0);
+        let token = Cancel::default();
+        let now = Instant::now();
+        let mut project = ProjectEvents::default();
+        project.roots.insert(
+            fixture.0.clone(),
+            Observed {
+                events: None,
+                schedule: Schedule::new(now, false),
+                configuration: Default::default(),
+                binding: Default::default(),
+            },
+        );
+        let before_change = InitialHistory::default();
+        before_change.capture(&repo, &token);
+        fixture.git(&["config", "core.abbrev", "12"]);
+        let first = InitialHistory::default();
+        first.capture(&repo, &token);
+        let mut observed = project.take(now);
+        project
+            .poll_configuration(&mut observed, now, &token)
+            .unwrap();
+        assert!(
+            observed[0].batch.configuration && observed[0].batch.all && observed[0].initial_scan
+        );
+        let refresh =
+            |initial: &mut Option<_>| project.needs_history_refresh(&observed, &repo.path, initial);
+        assert!(refresh(&mut Some(before_change)));
+        assert!(refresh(&mut Some(InitialHistory::default())));
+        assert!(project.needs_history_refresh(
+            &observed,
+            &repo.path.join("child"),
+            &mut Some(first.clone())
+        ));
+        let mut initial = Some(first.clone());
+        assert!(!refresh(&mut initial));
+        assert!(
+            refresh(&mut initial),
+            "the same baseline cannot authorize a second skip"
+        );
+        assert!(project.take(now).iter().any(|n| n.batch.configuration));
+        observed[0].initial_scan = false;
+        assert!(project.needs_history_refresh(&observed, &repo.path, &mut Some(first.clone())));
+        observed[0].initial_scan = true;
+        observed[0].batch.interpretation = true;
+        assert!(project.needs_history_refresh(&observed, &repo.path, &mut Some(first)));
+        let shallow = InitialHistory::default();
+        std::fs::write(fixture.0.join(".git/shallow"), "").unwrap();
+        shallow.capture(&repo, &token);
+        observed[0].batch.interpretation = false;
+        assert!(project.needs_history_refresh(&observed, &repo.path, &mut Some(shallow)));
+    }
+
     #[test]
     fn ignore_content_delivery_does_not_reload_history_or_disappear_before_acknowledgement() {
         use crate::worktree_events::configuration::tests::Fixture;
@@ -434,6 +525,7 @@ mod tests {
                     ..Default::default()
                 },
                 poll_documents: false,
+                initial_scan: false,
             }];
             project
                 .poll_configuration(&mut notices, now, &token)

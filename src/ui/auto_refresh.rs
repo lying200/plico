@@ -46,7 +46,9 @@ impl Review {
         if self.welcome {
             return;
         }
-        self.start_worktree_observation(window, cx);
+        let initial = plico::worktree_events::InitialHistory::default();
+        self.load_initial_history(initial.clone(), cx);
+        self.start_worktree_observation(initial, window, cx);
         let repo = self.repo.clone();
         let token = self.updates.token.clone();
         self.updates.local = cx.spawn(async move |this, cx| {

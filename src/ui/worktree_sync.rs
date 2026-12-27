@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 impl Review {
     pub(super) fn start_worktree_observation(
         &mut self,
+        initial: plico::worktree_events::InitialHistory,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -13,6 +14,7 @@ impl Review {
         let token = self.updates.token.clone();
         self.updates.worktree = cx.spawn_in(window, async move |this, wx| {
             let mut events = ProjectEvents::default();
+            let mut initial = Some(initial);
             let mut watched: Option<Arc<Vec<Repository>>> = None;
             let mut operations = plico::project_operations::Observer::default();
             let mut next_operations = Instant::now();
@@ -114,11 +116,8 @@ impl Review {
                                 return false;
                             }
                             let primary = plico::recent_projects::identity(&s.repo.path);
-                            let refresh_interpretation = notices.iter().any(|notice| {
-                                notice.batch.shallow
-                                    || notice.batch.configuration
-                                    || notice.batch.interpretation
-                            });
+                            let refresh_interpretation =
+                                events.needs_history_refresh(&notices, &root, &mut initial);
                             let refresh_project_log = s.log.project_window().is_some()
                                 && !s.local
                                 && notices.iter().any(|notice| {

@@ -4,11 +4,69 @@ use crate::git::{Cancel, Repository};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
-    time::{Duration, Instant},
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant, SystemTime},
 };
+
+/// Shared only between the first history request and its worktree listener.
+/// The first configuration delivery can race either side of the history read.
+#[derive(Clone, Default)]
+pub struct InitialHistory(Arc<OnceLock<(PathBuf, SystemTime, [u8; 32])>>);
+
+// The observer may have been installed after the read started. Never
+// coalesce across changed admin directories, grafts or shallow boundaries.
+// Keep this off the UI thread and avoid extra probes on network mounts.
+fn simple_directory(repo: &Repository) -> Option<SystemTime> {
+    if super::project::is_network_path(&repo.path.to_string_lossy()) {
+        return None;
+    }
+    let git = repo.path.join(".git");
+    let metadata = std::fs::symlink_metadata(&git).ok()?;
+    if !metadata.is_dir() || metadata.is_symlink() {
+        return None;
+    }
+    for name in ["shallow", "info/grafts", "commondir"] {
+        if !matches!(std::fs::symlink_metadata(git.join(name)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return None;
+        }
+    }
+    metadata.created().ok()
+}
+
+impl InitialHistory {
+    pub fn capture(&self, repo: &Repository, token: &Cancel) {
+        if let Some(directory) = simple_directory(repo)
+            && let Ok(bytes) = effective_configuration(repo, token)
+            && !token.cancelled()
+        {
+            let _ = self
+                .0
+                .set((repo.path.clone(), directory, Sha256::digest(bytes).into()));
+        }
+    }
+    pub(super) fn matches(&self, root: &std::path::Path, observed: &Configuration) -> bool {
+        self.0.get().is_some_and(|(path, directory, digest)| {
+            path == root
+                && observed.initial_directory == Some(*directory)
+                && observed
+                    .fingerprint
+                    .is_some_and(|(full, _)| full == *digest)
+        })
+    }
+}
+
+fn effective_configuration(repo: &Repository, token: &Cancel) -> Result<Vec<u8>, String> {
+    repo.review_read(
+        &["config", "--null", "--list", "--includes"].map(OsStr::new),
+        token,
+    )
+}
 
 #[derive(Default)]
 pub(super) struct Configuration {
+    initial_directory: Option<SystemTime>,
     fingerprint: Option<([u8; 32], [u8; 32])>,
     next: Option<Instant>,
     pending: bool,
@@ -42,15 +100,12 @@ impl Configuration {
     pub fn poll(&mut self, repo: &Repository, token: &Cancel, now: Instant) -> Result<(), String> {
         // One eligible root per interval, not per selection. Resolve external
         // ignore paths only when config changed or resolution previously failed.
-        let result = repo.review_read(
-            &[
-                OsStr::new("config"),
-                OsStr::new("--null"),
-                OsStr::new("--list"),
-                OsStr::new("--includes"),
-            ],
-            token,
-        );
+        self.initial_directory = if self.next.is_none() {
+            simple_directory(repo)
+        } else {
+            None
+        };
+        let result = effective_configuration(repo, token);
         if token.cancelled() {
             return Err("Cancelled".into());
         }

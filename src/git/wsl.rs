@@ -1,6 +1,6 @@
 //! One lazy, serialized connection to the default non-root WSL user.
 //! Only explicit review reads reach here. See docs/REBASED-REFERENCE.md.
-use super::{Cancel, OUTPUT_LIMIT, Result};
+use super::{Cancel, OUTPUT_LIMIT, OUTPUT_OVERFLOW as OVERFLOW, Result};
 use crate::process_tree::ProcessTree;
 use std::{
     collections::HashSet,
@@ -16,7 +16,6 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(5);
-const OVERFLOW: &str = "Git output exceeds the 8 MiB limit; choose a smaller scope";
 const TIMED_OUT: &str = "Git timed out after 30 seconds";
 const AGENT: &str = include_str!("wsl_bridge.py");
 

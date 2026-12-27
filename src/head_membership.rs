@@ -1,9 +1,26 @@
-//! Retain only displayed OIDs while draining one immutable HEAD traversal.
-use crate::git::{Cancel, is_oid};
+//! Determine HEAD membership for the displayed window only.
+use crate::git::{Cancel, Commit, is_oid};
 use std::{
     collections::HashSet,
     io::{self, BufRead, BufReader, Read},
 };
+
+/// Rebased ce76b45 CurrentBranchConditionCache uses graph reachability.
+/// Our graph is only a window, so prove positives using actual parent edges
+/// and leave any incomplete proof to Git. Date order puts children first.
+pub(crate) fn all_reachable<'a>(head: &'a str, commits: &'a [Commit]) -> bool {
+    let mut frontier = HashSet::from([head]);
+    for commit in commits {
+        if !frontier.remove(commit.id.as_str()) {
+            return false;
+        }
+        if !commit.shallow_boundary {
+            frontier.extend(commit.parents.iter().map(String::as_str));
+        }
+    }
+    true
+}
+
 pub(crate) fn read(
     input: impl Read,
     mut remaining: HashSet<String>,
@@ -37,6 +54,35 @@ pub(crate) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn window_proof_requires_a_path_from_head_for_every_row() {
+        let row = |id: &str, parents: &[&str]| Commit {
+            id: id.to_owned(),
+            parents: parents.iter().map(|p| (*p).to_owned()).collect(),
+            shallow_boundary: false,
+            committer_timestamp: 0,
+            author: String::new(),
+            date: String::new(),
+            subject: String::new(),
+            refs: Vec::new(),
+        };
+        let mut rows = [
+            row("head", &["a", "b"]),
+            row("b", &["base"]),
+            row("a", &["base"]),
+            row("base", &["older"]),
+        ];
+        assert!(all_reachable("head", &rows));
+        assert!(all_reachable("head", &rows[..2]));
+        assert!(!all_reachable("head", &rows[1..]));
+        assert!(!all_reachable("head", &[rows[0].clone(), rows[3].clone()]));
+        rows[0].shallow_boundary = true;
+        assert!(!all_reachable("head", &rows));
+        rows[0].shallow_boundary = false;
+        rows[2] = row("other-tip", &["base"]);
+        assert!(!all_reachable("head", &rows));
+    }
+
     #[test]
     fn retains_only_window_ids_across_many_records_and_rejects_invalid_or_cancelled_data() {
         let ids = (0..2500).map(|n| format!("{n:040x}")).collect::<Vec<_>>();

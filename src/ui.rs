@@ -606,7 +606,6 @@ impl Review {
         .detach();
         this.bind_project_roots(cx);
         if !this.welcome {
-            this.load_initial_history(cx);
             this.start_auto_refresh(window, cx);
         }
         this

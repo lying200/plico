@@ -17441,3 +17441,51 @@ large-todo 和 large-conflict 的 before、popup、result 及日志记录单次 
 独立调用核心准备逻辑（无 UI、无写入，编译结束后各 3 轮，scale-idle.log），
 拣选 1、10、100、1000 个目标的中位数分别为 222、221、215、230 ms。
 变基 256 条可生成预览，257 条交回 Git。以上不代表大工作树或 WSL 下的完整执行时间。
+
+## Git Log 首屏和刷新开销
+
+本轮保持现有入口、行序和选择规则。已核对前述原生 Windows Rebased 1.1.20 的
+`artifacts/hyper-log/rebased/{entry,loaded,picked,refreshed}.png`。独立 HyperRefs 和本地
+bare 上打开项目、选中首行再刷新，项目树焦点进入提交表，右侧按选择加载，刷新保持选中行。
+重读 ce76b45 的 `plugins/git4idea/backend/src/log/GitLogProvider.kt` readFirstBlock 与
+`history/GitLogUtil.java` collectMetadata。首次查询有限数量的元数据，引用刷新分开处理。
+Plico 在 `src/ui/{repository,worktree_sync}.rs` 和 `src/git_history_inputs.rs` 保留包含
+标签的分页快照与配置变更检测，解决配置初次观测重复启动相同历史请求的问题。
+参考应用版本和源码版本不同，未验证参考端内部查询次数。
+
+对照 ce76b45 的 `CurrentBranchHighlighter.java`、`ContainingBranchesGetter.kt` 和
+`CurrentBranchConditionCache.kt`，当前分支归属依赖根与可达性。Plico 不常驻完整图。
+`src/{git,history,head_membership}.rs` 只在当前页从 HEAD 可沿父边覆盖每一行时略去额外遍历，
+缺边或有其他分支则保留查询。重建分页图时丢弃的行无需归属。明确选中的提交按批读取后还原顺序，
+不拆分需要全局排序的历史遍历。首次监听扫描只合并同一普通仓库、同一有效配置的历史请求。
+实际失效事件照常投递，浅克隆、grafts、网络路径和不确定的管理目录保留保守刷新。
+
+Windows Release 复测位于 `artifacts/edit-basics/launch/`。独立本地副本配本地 bare 远端，
+1300×900、144 DPI、深色。每次新进程，按约 100–130 ms 间隔采样首个有提交文字的画面。
+`packed{Old,Final}{1,2,3}-{hyperframes,spring-framework}/` 中 `acceptance.log` 记录首屏，
+`perf.jsonl` 记录 Git 进程。新旧各三轮中位数分别从 2203 降到 1690 ms、1720 降到 1231 ms。
+首屏均为 1000 条，总数分别 12652、42791。六组 `selected.png` 与 `refreshed.png` 中第二行
+选中区域和右侧详情像素一致。`trace-final-10k/` 下 32 分支线性样本，首次不重复遍历 HEAD，
+另改本地 core.abbrev 后重新读取历史，保留同一行。此项不计入首屏计时。
+
+同目录 `idle.txt` 为 ee1f522 和本轮核心库的交替测试，无界面时间。一万条提交中指定
+1000 条并旋转顺序，五轮中位数 1805 → 387 ms。另用 WSL 独立副本验证 10000 条，
+`wsl-selected.jsonl` 记录五批 Linux Git log，返回顺序逐项一致。另用 1000 条各含 9600 字节
+标题的本地提交触发 8 MiB 上限，自动分成 16 批重读，结果完整且有序，见 `overflow.jsonl`。
+
+### 本地检出和可编辑 Diff 的读取开销
+
+复用上文原生 Checkout 与工作区 Diff 对照。参考 4aec352 的 GitCheckoutAction.kt、
+GitCheckoutOperation.java、GitImpl.java 和 GitBranchWorkerTest.kt，普通本地分支按引用
+身份切换。Plico `src/checkout.rs` 在一次 rev-parse 内验证 HEAD、目标提交与分支全名，
+禁用远端猜测，执行后和恢复暂存后各自重新观察。Windows 独立六提交仓库从 main 切到
+topic，`branch-{prior,final}/{menu,result}.png` 可见顶部入口、分支名、图标和当前分支归属，
+宿主 Git 确认在 9d70649。保留 Plico 自己的提交选择，未做参考端像素对齐。
+交替切换各 12 次，核心中位数约 606 → 346 ms。
+
+参考 ce76b45 的 GitContentRevision.java、GitLogDiffHandler.java、DiffContentFactoryImpl.java，
+不可变版本固定对象，工作区保留共享文档。`src/{working_copy,diff_target,diff_tab,editable_diff}.rs`
+只在一次加载中复用同路径索引和物理文本相同的比较结果。重命名固定同一提交，子模块保持只读。
+`diff-{pre,final}/diff.png` 均从提交工具窗双击 script.txt，保留 HEAD 与工作区、绿色新增行和
+单个差异。另用 HEAD、索引、磁盘三种不同内容验证，五轮读取中位数分别为工作区
+237 → 169 ms、未暂存 171 → 114 ms。草稿、行尾和撤销由桌面测试覆盖，未测端到端键入延迟。

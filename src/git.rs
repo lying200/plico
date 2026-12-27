@@ -28,6 +28,7 @@ pub type Result<T> = std::result::Result<T, String>;
 pub const HISTORY_PAGE: usize = 1000;
 pub const HISTORY_MAX: usize = 10_000;
 pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+const OUTPUT_OVERFLOW: &str = "Git output exceeds the 8 MiB limit; choose a smaller scope";
 /// A raw Git author identity (before mailmap substitution).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Author {
@@ -1220,7 +1221,7 @@ impl Repository {
                 aborted = Some(if token.cancelled() {
                     "Cancelled"
                 } else if overflow.load(Ordering::Relaxed) {
-                    "Git output exceeds the 8 MiB limit; choose a smaller scope"
+                    OUTPUT_OVERFLOW
                 } else if write_failed.load(Ordering::Acquire) {
                     "Could not deliver Git query input"
                 } else {
@@ -1269,7 +1270,7 @@ impl Repository {
             return Err(message.into());
         }
         if overflow.load(Ordering::Relaxed) {
-            return Err("Git output exceeds the 8 MiB limit; choose a smaller scope".into());
+            return Err(OUTPUT_OVERFLOW.into());
         }
         if !status.map_err(|e| e.to_string())?.success() {
             return Err(String::from_utf8_lossy(&error).trim().to_owned());
@@ -1682,9 +1683,11 @@ impl Repository {
         )?;
         // Only this path walked the supplied tips. A --no-walk request can
         // explicitly select commits outside HEAD, even with HEAD as its root.
+        // Extra tags or already merged branches need not force a second walk.
         if text_filter.is_none()
-            && snapshot.tips.len() == 1
-            && snapshot.tips.first() == snapshot.head_id.as_ref()
+            && let Some(head) = snapshot.head_id.as_deref()
+            && ((snapshot.tips.len() == 1 && snapshot.tips[0] == head)
+                || crate::head_membership::all_reachable(head, &snapshot.commits))
         {
             if token.cancelled() {
                 return Err("Cancelled".into());
@@ -1712,6 +1715,21 @@ impl Repository {
             snapshot.commits = original.commits;
         }
         Ok(snapshot)
+    }
+    /// For reconstructing a graph frontier or discovering query roots only.
+    /// These rows are discarded before display, so never walk HEAD for them.
+    pub(crate) fn history_layout_metadata(
+        &self,
+        inputs: &HistoryInputs,
+        branches: &[String],
+        offset: usize,
+        limit: usize,
+        fixed_tips: Option<&[String]>,
+        token: &Cancel,
+    ) -> Result<Snapshot> {
+        self.snapshot_metadata(
+            inputs, branches, offset, limit, fixed_tips, None, None, token,
+        )
     }
     /// Read a bounded set of full commit IDs, preserving its requested order.
     pub fn snapshot_commits(
@@ -1934,14 +1952,24 @@ impl Repository {
             let filter_args = text_filter.map(LogFilter::arguments).unwrap_or_default();
             args.extend(filter_args.iter().map(String::as_str));
             if let Some(ids) = selected {
-                // Keep command lines below Windows' limit; graph order is restored below.
-                let base = args.clone();
-                for chunk in ids.chunks(64) {
-                    let mut query = base.clone();
-                    query.push("--no-walk=unsorted");
-                    query.extend(chunk.iter().map(String::as_str));
-                    query.push("--");
-                    commits.extend(parse_history(&self.review_text(&query, token)?)?);
+                // Rebased GitLogUtil.collectMetadata passes explicit hashes over
+                // stdin. Use the same bounded transport as a fixed-root walk.
+                args.push("--no-walk=unsorted");
+                // Bound even SHA-256 batches well below the 256 KiB WSL
+                // request budget. Unlike a traversal, batches are independent.
+                for batch in ids.chunks(2048) {
+                    let read = |chunk: &[String]| self.review_history(&args, chunk, None, token);
+                    match read(batch) {
+                        // Very long subjects may still need the old chunk budget.
+                        Err(e)
+                            if e == OUTPUT_OVERFLOW && batch.len() > 64 && !token.cancelled() =>
+                        {
+                            for chunk in batch.chunks(64) {
+                                commits.extend(parse_history(&utf8(read(chunk)?)?)?);
+                            }
+                        }
+                        result => commits.extend(parse_history(&utf8(result?)?)?),
+                    }
                 }
                 let mut by_id: HashMap<_, _> =
                     commits.into_iter().map(|c| (c.id.clone(), c)).collect();

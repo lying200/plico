@@ -4,6 +4,7 @@ mod configuration;
 mod git_paths;
 mod ignore_rules;
 mod project;
+pub use configuration::InitialHistory;
 pub use project::{Notice, ProjectEvents};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
